@@ -1,42 +1,80 @@
 import { describe, expect, it } from "vitest";
-import { defaultState } from "./state";
+import { buildDemoFoodLog, defaultState } from "./state";
 import { validateImportedState } from "./import-validation";
 
 const ref = defaultState as unknown as Record<string, unknown>;
-const valid = () => ({ ...structuredClone(ref), inventory: [{ id: "a", name: "Arroz", qty: 1 }] });
+const item = (over: Record<string, unknown> = {}) => ({ id: "a", name: "Arroz", qty: 1, unit: "kg", storage: "Despensa", expires: "2030-01-01", price: 1, kcal: 350, protein: 7, ...over });
+const valid = (over: Record<string, unknown> = {}) => ({ ...structuredClone(ref), inventory: [item()], ...over });
 
 describe("validateImportedState (E17-02)", () => {
-  it("acepta un export válido y lo copia entero", () => {
+  it("acepta un export válido y lo copia entero, sin ignorar nada", () => {
     const r = validateImportedState(valid(), ref);
     expect(r.ok).toBe(true);
     if (r.ok) { expect(r.ignored).toEqual([]); expect(r.clean.inventory).toHaveLength(1); }
+  });
+
+  it("las exportaciones válidas con datos reales de cada lista siguen importándose", () => {
+    const full = valid({
+      cart: [{ id: "c1", name: "Leche", qty: 2, unit: "L", price: 1.2, store: "Mercadona", checked: false }],
+      foodLog: buildDemoFoodLog((n) => `2026-10-${String(20 - n).padStart(2, "0")}`),
+      expenses: [{ id: "e1", amount: 12.5, category: "Comida", description: "x", date: "2026-10-01", type: "expense" }],
+      incomeSources: [{ id: "i1", name: "Nómina", amount: 1000, frequency: "monthly", dayOfMonth: 1, active: true }],
+      recurringExpenses: [{ id: "r1", name: "Alquiler", amount: 500, frequency: "monthly", category: "Casa", active: true }],
+      weightLog: [{ date: "2026-10-01", kg: 80.2 }],
+      customRecipes: [{ id: "rc1", title: "Guiso", ingredients: [{ name: "Pollo", quantity: 200, unit: "g" }], kcal: 500, protein: 40, carbs: 40, fat: 10, cost: 3, image: "", time: 20, servings: 1, difficulty: "fácil", tags: [], steps: [] }],
+      plannerQuickMeals: [{ id: "q1", name: "Tostada", kcal: 300, protein: 9, carbs: 30, fat: 12, cost: 0 }],
+      routines: [{ id: "ro1", name: "Fuerza", goal: "general", exercises: [], estimatedMinutes: 40, createdAt: "2026-10-01T00:00:00Z" }],
+      mealPlan: { "2026-10-20": { breakfast: "rc1", dinner: "q1" } },
+      waterLog: { "2026-10-20": 1500 },
+      stepsLog: { "2026-10-20": 6000 },
+      profile: { age: 32, sex: "male", heightCm: 178, weightKg: 80, bodyFatPct: null, activityLevel: "moderate", goal: "fat_loss", gymDays: [1, 3, 5], allergies: [], excludedFoods: [] },
+      savingsGoal: { name: "Viaje", targetAmount: 800 },
+      lastAdjustmentDecisionAt: "2026-10-10",
+    });
+    const r = validateImportedState(full, ref);
+    expect(r.ok && r.ignored).toEqual([]);
   });
 
   it("rechaza lo que no es un objeto o no tiene inventario", () => {
     for (const bad of [null, 5, "x", [], { foo: 1 }, { inventory: "no" }]) expect(validateImportedState(bad, ref).ok).toBe(false);
   });
 
+  it("un registro de inventario sin nombre (o con nombre vacío) invalida el archivo entero", () => {
+    const sinNombre = item(); delete (sinNombre as Record<string, unknown>).name;
+    for (const bad of [sinNombre, item({ name: "   " }), item({ name: 5 }), item({ qty: "mucho" }), item({ id: 3 }), item({ unit: null })]) {
+      const r = validateImportedState(valid({ inventory: [item(), bad] }), ref);
+      expect(r.ok).toBe(false);
+    }
+    expect(validateImportedState(valid({ inventory: [null] }), ref).ok).toBe(false);
+  });
+
+  it("un perfil numérico, de texto o incompleto se ignora; un perfil nulo o completo se admite", () => {
+    for (const bad of [5, "perfil", [], { age: 30 }, { age: 30, heightCm: 170, weightKg: "70", sex: "male", goal: "x", activityLevel: "y" }]) {
+      const r = validateImportedState(valid({ profile: bad }), ref);
+      expect(r.ok && r.ignored).toEqual(["profile"]);
+      expect(r.ok && "profile" in r.clean).toBe(false);
+    }
+    expect(validateImportedState(valid({ profile: null }), ref).ok).toBe(true);
+  });
+
   it("descarta campos de tipo equivocado SIN aplicarlos y cuenta cuáles", () => {
-    const r = validateImportedState({ ...valid(), mealPlan: 5, weeklyBudget: "mucho", cart: "x" }, ref);
+    const r = validateImportedState(valid({ mealPlan: 5, weeklyBudget: "mucho", cart: "x", nutrition: 3, waterLog: { a: "x" } }), ref);
     expect(r.ok).toBe(true);
     if (r.ok) {
-      expect(r.ignored.sort()).toEqual(["cart", "mealPlan", "weeklyBudget"]);
-      expect(r.clean).not.toHaveProperty("mealPlan");
-      expect(r.clean).not.toHaveProperty("weeklyBudget");
+      expect(r.ignored.sort()).toEqual(["cart", "mealPlan", "nutrition", "waterLog", "weeklyBudget"]);
+      for (const k of ["mealPlan", "weeklyBudget", "cart", "nutrition", "waterLog"]) expect(r.clean).not.toHaveProperty(k);
     }
   });
 
   it("no copia campos desconocidos", () => {
-    const r = validateImportedState({ ...valid(), campoNuevo: { a: 1 } }, ref);
+    const r = validateImportedState(valid({ campoNuevo: { a: 1 } }), ref);
     expect(r.ok && r.ignored).toEqual(["campoNuevo"]);
     expect(r.ok && "campoNuevo" in r.clean).toBe(false);
   });
 
-  it("las listas de registros solo admiten objetos", () => {
-    const r = validateImportedState({ ...valid(), foodLog: [null, 3] }, ref);
-    expect(r.ok && r.ignored).toEqual(["foodLog"]);
-    const r2 = validateImportedState({ ...valid(), inventory: [null] }, ref);
-    expect(r2.ok).toBe(false); // un inventario inválido invalida el archivo
+  it("las listas de registros exigen sus campos mínimos; si no, solo se ignora ESA lista", () => {
+    const r = validateImportedState(valid({ foodLog: [null, 3], cart: [{ id: "c", qty: 1 }], customRecipes: [{ id: "r", title: "", ingredients: [] }] }), ref);
+    expect(r.ok && r.ignored.sort()).toEqual(["cart", "customRecipes", "foodLog"]);
   });
 
   it("bloquea claves de contaminación de prototipo, también anidadas", () => {
@@ -45,10 +83,5 @@ describe("validateImportedState (E17-02)", () => {
     const evil2 = JSON.parse('{"inventory":[],"__proto__":{"polluted":true}}');
     expect(validateImportedState(evil2, ref).ok).toBe(false);
     expect(({} as Record<string, unknown>).polluted).toBeUndefined();
-  });
-
-  it("permite perfil y objetivos nulos o compatibles con el estado por defecto", () => {
-    const r = validateImportedState({ ...valid(), profile: null, savingsGoal: null, nutrition: { kcal: 1800 } }, ref);
-    expect(r.ok && r.applied).toEqual(expect.arrayContaining(["profile", "savingsGoal", "nutrition"]));
   });
 });
