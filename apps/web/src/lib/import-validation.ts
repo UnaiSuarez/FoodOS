@@ -5,8 +5,15 @@
 // MÍNIMOS que necesitan las vistas (por ejemplo, un alimento sin nombre o un perfil numérico romperían pantallas).
 // Es una validación estructural mínima: no comprueba cada propiedad opcional de cada registro.
 
+import type { StorageName } from "@foodos/types";
+
 type Json = unknown;
 type Obj = Record<string, unknown>;
+
+/** Ubicaciones admitidas del inventario (StorageName). Record<StorageName, true> obliga a actualizar esta lista si el tipo cambia. */
+const STORAGE_SET: Record<StorageName, true> = { Nevera: true, Congelador: true, Despensa: true };
+export const VALID_STORAGES = Object.keys(STORAGE_SET) as StorageName[];
+const isStorage = (v: Json): v is StorageName => typeof v === "string" && (VALID_STORAGES as string[]).includes(v);
 
 const isObj = (v: Json): v is Obj =>
   typeof v === "object" && v !== null && !Array.isArray(v) && Object.getPrototypeOf(v) === Object.prototype;
@@ -16,7 +23,7 @@ const isName = (v: Json): v is string => typeof v === "string" && v.trim().lengt
 
 /** Campos mínimos por registro, según los tipos de `@foodos/types` y lo que las vistas leen sin comprobar. */
 const RECORD_RULES: Record<string, (r: Obj) => boolean> = {
-  inventory: (r) => isStr(r.id) && isName(r.name) && isNum(r.qty) && isStr(r.unit),
+  inventory: (r) => isStr(r.id) && isName(r.name) && isNum(r.qty) && isStr(r.unit) && isStorage(r.storage), // la búsqueda del inventario usa storage.toLowerCase()
   cart: (r) => isStr(r.id) && isName(r.name) && isNum(r.qty),
   foodLog: (r) => isStr(r.id) && isName(r.name) && isStr(r.date) && isNum(r.kcal),
   expenses: (r) => isStr(r.id) && isNum(r.amount),
@@ -77,7 +84,13 @@ export function validateImportedState(imported: Json, reference: Obj): ImportVal
   if (!Array.isArray(imported.inventory)) return { ok: false, reason: "Falta la lista de inventario: no parece un export de FoodOS." };
   // Un inventario con algún registro inválido invalida el archivo entero: el estado actual queda intacto.
   if (!compatible("inventory", imported.inventory, reference.inventory)) {
-    return { ok: false, reason: "El inventario del archivo tiene registros inválidos (cada alimento necesita id, nombre, cantidad y unidad)." };
+    const badStorage = imported.inventory.some((r) => isObj(r) && !isStorage(r.storage));
+    return {
+      ok: false,
+      reason: badStorage
+        ? `Hay alimentos sin ubicación válida: cada uno debe estar en ${VALID_STORAGES.join(", ")}.`
+        : "El inventario del archivo tiene registros inválidos (cada alimento necesita id, nombre, cantidad, unidad y ubicación).",
+    };
   }
 
   const clean: Obj = {};

@@ -48,6 +48,18 @@ describe("validateImportedState (E17-02)", () => {
     expect(validateImportedState(valid({ inventory: [null] }), ref).ok).toBe(false);
   });
 
+  it("storage: falta o no es una ubicación admitida → rechaza el archivo con un aviso claro", () => {
+    const sinStorage = item(); delete (sinStorage as Record<string, unknown>).storage;
+    for (const bad of [sinStorage, item({ storage: "Frigorífico" }), item({ storage: "nevera" }), item({ storage: "" }), item({ storage: null }), item({ storage: 3 })]) {
+      const r = validateImportedState(valid({ inventory: [item(), bad] }), ref);
+      expect(r.ok).toBe(false);
+      if (!r.ok) { expect(r.reason).toContain("ubicación válida"); expect(r.reason).toContain("Nevera, Congelador, Despensa"); }
+    }
+  });
+
+  it("storage: las tres ubicaciones admitidas se aceptan", () => {
+    for (const storage of ["Nevera", "Congelador", "Despensa"]) expect(validateImportedState(valid({ inventory: [item({ storage })] }), ref).ok).toBe(true);
+  });
   it("un perfil numérico, de texto o incompleto se ignora; un perfil nulo o completo se admite", () => {
     for (const bad of [5, "perfil", [], { age: 30 }, { age: 30, heightCm: 170, weightKg: "70", sex: "male", goal: "x", activityLevel: "y" }]) {
       const r = validateImportedState(valid({ profile: bad }), ref);
