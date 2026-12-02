@@ -14,6 +14,14 @@ Proyecto alojado: `rwxysqzurjsrevdhbejy` (plan gratuito). Migración: `supabase/
 
 Regla de rollback global: si algo falla antes del paso 4, no se fusiona. Si falla después, ver «Reversión».
 
+## Fase 0 — Ensayo en un stack desechable (hecho el 02/12/2026; repetir si cambia la migración o este procedimiento)
+Script: `supabase/verification/plan-state-staleness/rehearsal/rehearsal-c0.mjs`. Recorre este runbook sobre un **PostgreSQL 17 real**, aislado y con datos sintéticos: esquema anterior → preflight → función de aceptación guardada → datos → fallo simulado a mitad → migración → comprobaciones 3.1–3.7 → guardado con el cliente anterior y con el nuevo → aceptación y protección frente a un push obsoleto → `reject` y vuelta a `allow_unsealed` → **reversión (B)** → verificación de que se recupera la función anterior (definición, propietario, `SECURITY DEFINER`, `search_path` y ACL idénticos), de que los datos no cambian y de que el cliente anterior (y una pestaña con el nuevo) sincronizan → reaplicar C0.
+- **Con Docker:** `docker run --rm -e POSTGRES_PASSWORD=postgres -p 54329:5432 postgres:17` y `createdb -h 127.0.0.1 -p 54329 -U postgres ensayo`.
+- **Sin Docker (usado el 02/12/2026, Windows):** paquete npm `embedded-postgres` (binario PostgreSQL 17.12, gratuito) en una carpeta fuera del repositorio.
+- **Ejecución:** `DATABASE_URL=postgres://postgres:postgres@127.0.0.1:54329/ensayo node rehearsal/rehearsal-c0.mjs [carpeta-informe]` desde `supabase/verification/plan-state-staleness/` (base **vacía y desechable**; el script se niega a ejecutarse contra `supabase.co`/`supabase.com`/`amazonaws`).
+- **Prueba de la prueba:** `REHEARSAL_SABOTAJE=sin-funcion` (no restaura la función) debe fallar en B.3 y `REHEARSAL_SABOTAJE=sin-triggers` en B.4.
+- **Límites:** no ejecuta PostgREST ni Auth (la petición se emula con `SET ROLE authenticated`, `request.jwt.claim.sub` y `request.headers`); el stack con PostgREST y Chromium es el del CI (`apps/web/e2e-stack`). Los privilegios de `authenticated` se aplican con el SQL de producción del 14/10/2026 (`schema.mjs`) y no se comparan con el catálogo remoto de hoy.
+
 ## Fase 1 — Preflight (solo lectura, ya hecho el 01/12/2026; repetir el día de la migración)
 
 Conector de Supabase (`execute_sql`) o panel SQL. Todas son `SELECT`.
@@ -33,6 +41,8 @@ union all select 'trigger '||t, exists(select 1 from pg_trigger where tgname=t a
 -- 1.3 Definición y permisos vigentes de la función que C0 sustituye (GUARDAR el resultado: es la reversión)
 select pg_get_functiondef(p.oid) def, pg_get_userbyid(p.proowner) owner, p.prosecdef secdef, p.proacl::text acl, p.proconfig
 from pg_proc p where p.pronamespace='public'::regnamespace and p.proname='fn_accept_nutrition_adjustment';
+-- GUARDAR `def` TAL CUAL en un fichero .sql fuera del repositorio (p. ej. `rollback_fn_accept.sql`): es el texto que se ejecuta en la
+-- reversión B.2. Incluye SECURITY DEFINER y SET search_path, pero NO los permisos (se reponen con REVOKE/GRANT en B.2).
 -- esperado el 01/12/2026: owner postgres, secdef true, acl {postgres=X/postgres,authenticated=X/postgres}, search_path=public;
 -- cuerpo idéntico al de 20260819124430 (sin comentarios). Cualquier diferencia → DETENER y reconciliar.
 
@@ -57,7 +67,8 @@ El plan gratuito no incluye copias gestionadas ni PITR. Procedimiento usado el 0
 2. Aplicar **solo** `20261014120000_plan_state_protection.sql`, completa y sin editar. Opciones gratuitas:
    - **A (preferida)**: `supabase db push --linked` con la CLI (requiere `supabase login` y `supabase link --project-ref rwxysqzurjsrevdhbejy` en un equipo con la CLI): registra la versión `20261014120000` en el historial.
    - **B**: conector `apply_migration` con el contenido exacto del fichero. **Registra una versión con la marca de tiempo del momento** (no `20261014120000`). En ese caso, antes de fusionar, renombrar el fichero de la rama a la versión registrada (commit separado) para que repositorio e historial coincidan. No editar el historial manualmente.
-3. La migración deja `plan_protection_settings.legacy_goal_write_policy = 'allow_unsealed'` (orden seguro). Comprobar:
+   - **Atomicidad** (ensayada, paso 3.0): la migración y cualquier fallo a mitad van en una sola transacción; si falla, no queda **nada** aplicado. Tras un error, repetir la consulta 1.2: debe volver a dar todo `false` antes de reintentar. Si algo queda a medias (no debería), detener y reconciliar; no reaplicar a ciegas.
+3. La migración deja ``plan_protection_settings.legacy_goal_write_policy = 'allow_unsealed'` (orden seguro). Comprobar:
 
 ```sql
 -- 3.1 objetos presentes (repetir la consulta 1.2: todo true)
@@ -103,20 +114,21 @@ Comprobar en la app con la cuenta QA: aceptar un ajuste en un dispositivo y que 
 **A. Falla `reject` o la validación del cliente nuevo:** `select public.fn_plan_set_legacy_goal_write_policy('allow_unsealed');` y, si hace falta, volver al despliegue anterior de Vercel (anotado en la fase 4). Verificar que se recupera el guardado.
 
 **B. Desactivar C0 (la migración causa fallos):**
-1. Retirar el cliente nuevo (despliegue anterior) y poner `allow_unsealed`.
+1. Retirar el cliente nuevo (despliegue anterior) y poner `allow_unsealed` (como `postgres` en el panel SQL basta: la función pertenece a `postgres`; `service_role` también puede).
 2. En una transacción:
 ```sql
 begin;
 drop trigger if exists trg_guard_plan_state_goals   on public.nutrition_goals;
 drop trigger if exists trg_guard_plan_state_profile on public.user_profiles;
 -- restaurar fn_accept_nutrition_adjustment con la definición GUARDADA en la fase 1 (consulta 1.3):
--- <pegar aquí el CREATE OR REPLACE FUNCTION guardado>
+-- <pegar aquí el contenido COMPLETO de rollback_fn_accept.sql (el CREATE OR REPLACE FUNCTION guardado en 1.3)>
 revoke all on function public.fn_accept_nutrition_adjustment(uuid, boolean, integer, date, integer, numeric, numeric, numeric, text, jsonb) from public;
 grant execute on function public.fn_accept_nutrition_adjustment(uuid, boolean, integer, date, integer, numeric, numeric, numeric, text, jsonb) to authenticated;
 commit;
 ```
 3. **No** borrar la columna `basis_offset_kcal`, las tablas ni `fn_plan_state_read` mientras queden pestañas con el cliente nuevo (la sonda las usa). No borrar sellos ni conflictos. Si se revierte el esquema, hacerlo con una migración compensatoria para conservar el historial.
-4. Comprobar acceso, aceptación y sincronización con la cuenta QA.
+4. Verificar (ensayado como B.3–B.9): la definición, propietario, `SECURITY DEFINER`, `search_path` y ACL de `fn_accept_nutrition_adjustment` coinciden con los guardados (comparar el cuerpo sin comentarios ni espacios); los únicos triggers de `user_profiles` y `nutrition_goals` son los anteriores (`trg_user_profiles_updated_at`); los recuentos de las tablas no cambian; el cliente anterior guarda perfil y objetivos y puede aceptar una propuesta pendiente. **Efecto esperado de revertir:** vuelve el defecto original (un push obsoleto puede deshacer un ajuste aceptado), porque C0 deja de proteger.
+5. Comprobar acceso, aceptación y sincronización con la cuenta QA.
 
 **C. Pérdida de datos (no esperada):** restaurar desde la copia de la fase 2 es una medida aparte: elimina los cambios posteriores a la copia y requiere reconstruir Auth y datos desde el volcado; no hay restauración automática ni PITR en el plan gratuito.
 

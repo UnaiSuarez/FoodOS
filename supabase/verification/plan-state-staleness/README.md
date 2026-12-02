@@ -41,3 +41,9 @@ en `results/` (`sql.json`, `repro.json`).
 
 Las pruebas del cliente con el `FoodOSProvider` real (cola, hidratación, A→B, pendiente tras recarga) están en
 `apps/web/src/lib/plan-state-provider.test.tsx` y forman parte de la suite normal de `apps/web`.
+## Ensayo de migración y reversión (`rehearsal/rehearsal-c0.mjs`)
+Recorre `docs/NUTRITION_V4_C0_RUNBOOK.md` (preflight, migración, guardado con el cliente anterior y el nuevo, `reject`, **reversión**, reaplicación) sobre un **PostgreSQL 17 real**, desechable y con datos sintéticos. No usa PGlite ni ningún servicio alojado.
+
+    DATABASE_URL=postgres://postgres:postgres@127.0.0.1:54329/ensayo node rehearsal/rehearsal-c0.mjs [carpeta-informe]
+
+Requiere una base **vacía** (crea los roles `anon`/`authenticated`/`service_role`); se niega a ejecutarse contra `supabase.co`, `supabase.com` o `amazonaws`. `REHEARSAL_SABOTAJE=sin-funcion|sin-triggers` omite un paso de la reversión y el ensayo debe fallar (B.3 / B.4). Límite: PostgREST y Auth se emulan con `SET ROLE` y `request.headers`; el stack con PostgREST y Chromium es el de CI.
