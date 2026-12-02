@@ -567,7 +567,7 @@ describe("pushState — eliminaciones (syncTable)", () => {
     config.food_log = { delete: { error: { message: "permiso denegado" } } };
     setup(config);
     const state = makeState();
-    state.deletedFoodLogIds = ["11111111-1111-1111-1111-111111111111"];
+    state.pendingFoodLogDeletions = [{ id: "11111111-1111-1111-1111-111111111111", opId: "op-1" }];
     await expect(remote.pushState(testCtx(), state)).rejects.toThrow(/diario.*permiso denegado/);
   });
 

@@ -128,6 +128,17 @@ export function writeEnvelope(
   }
 }
 
+/** Ajusta el estado guardado SIN crear ni tocar `pending` (contabilidad de sincronización, no una acción del
+    usuario). Parte siempre de lo que hay ahora en disco, así que conserva lo que haya añadido una mutación
+    posterior. No crea un envelope si no existe; `fn` devuelve la misma referencia si no hay nada que cambiar. */
+export function amendEnvelopeState(userId: string, fn: (state: FoodOSState) => FoodOSState): void {
+  const current = readEnvelope(userId);
+  if (!current?.state) return;
+  const next = fn(current.state);
+  if (next === current.state) return;
+  writeEnvelope(userId, (env) => ({ ...env, state: next }));
+}
+
 /** Registra una mutación nueva: sustituye `state` y crea un `pending` nuevo
     con un `mutationId` propio. Llamar SIEMPRE de forma síncrona desde
     mutate() — nunca en un debounce (ver diseño §2, corrección obligatoria). */
