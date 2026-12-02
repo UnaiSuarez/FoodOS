@@ -6,6 +6,8 @@
 name: Plan-state stack
 
 on:
+  push:
+    branches: [ci/food-log-green-2]
   pull_request:
     paths:
       - "supabase/migrations/**"
