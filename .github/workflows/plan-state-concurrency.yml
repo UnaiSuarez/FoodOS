@@ -132,7 +132,7 @@ jobs:
           supabase --version
           supabase db push --dry-run --db-url "$url" 2>&1 | tee "$RUNNER_TEMP/c0-dry-run.txt"
           pending=$(grep -oE '[0-9]{14}_[a-z0-9_]+\.sql' "$RUNNER_TEMP/c0-dry-run.txt" | sort -u)
-          test "$pending" = '20261014120000_plan_state_protection.sql'
+          test "$pending" = '20261202153040_plan_state_protection.sql'
           history=$(docker exec "$PG_CONTAINER" psql -U postgres -Atc 'select count(*) from supabase_migrations.schema_migrations')
           test "$history" = '24'
           echo "Única migración pendiente: $pending. Historial simulado intacto: $history versiones."

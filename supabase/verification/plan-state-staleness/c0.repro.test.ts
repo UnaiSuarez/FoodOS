@@ -5,7 +5,7 @@
 //
 // Se ejecuta en dos esquemas, con la misma batería:
 //   «previo»    = migraciones anteriores a C0 (lo que hay hoy en producción): documenta el defecto;
-//   «migrado»   = + 20261014120000_plan_state_protection.sql: verifica la protección y la reconciliación.
+//   «migrado»   = + 20261202153040_plan_state_protection.sql: verifica la protección y la reconciliación.
 //
 // Qué NO es: PostgREST (postgrest.mjs lo emula), ni Postgres 17, ni concurrencia (PGlite = UNA conexión; las
 // carreras se prueban en .github/workflows/plan-state-concurrency.yml, que aquí NO se ha ejecutado), ni el

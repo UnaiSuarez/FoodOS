@@ -1,4 +1,4 @@
-// Batería SQL de C0 sobre la migración REAL (supabase/migrations/20261014120000_plan_state_protection.sql),
+// Batería SQL de C0 sobre la migración REAL (supabase/migrations/20261202153040_plan_state_protection.sql),
 // en PGlite (una conexión, secuencial). Cada caso fija una propiedad; los casos marcados «Codex» reproducen
 // literalmente los dos hallazgos de la segunda revisión. Escribe results/sql.json.
 import { afterAll, beforeAll, describe, expect, it } from "vitest";

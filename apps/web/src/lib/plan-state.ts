@@ -1,5 +1,5 @@
 // C0 — estado de plan (offset adaptativo, calibración, objetivos del día): política temporal y de valores
-// compartida con el servidor (supabase/migrations/20261014120000_plan_state_protection.sql) y las
+// compartida con el servidor (supabase/migrations/20261202153040_plan_state_protection.sql) y las
 // funciones PURAS de lectura autoritativa y reconciliación. Sin React, sin Supabase, sin reloj propio: la
 // fecha de referencia entra siempre como parámetro.
 //

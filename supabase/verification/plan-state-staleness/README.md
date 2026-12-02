@@ -1,6 +1,6 @@
 # Verificación de C0 — estado de plan frente a una sincronización obsoleta
 
-Ejecuta la **migración real** `supabase/migrations/20261014120000_plan_state_protection.sql` (y todas las anteriores) en
+Ejecuta la **migración real** `supabase/migrations/20261202153040_plan_state_protection.sql` (y todas las anteriores) en
 bases **aisladas y desechables**; no toca ninguna base de Supabase ni usa datos de nadie (usuarios sintéticos
 `*@example.invalid`). Diseño y decisiones: `docs/NUTRITION_V4_C0_PLAN_STATE_PROTECTION.md`.
 

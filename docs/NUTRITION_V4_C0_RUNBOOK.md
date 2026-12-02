@@ -2,7 +2,7 @@
 
 Documento operativo de [`NUTRITION_V4_C0_PLAN_STATE_PROTECTION.md`](./NUTRITION_V4_C0_PLAN_STATE_PROTECTION.md). **Describe pasos; no autoriza ejecutarlos.** Cada fase marcada «PRODUCCIÓN» requiere autorización expresa del responsable. Coste: ninguna fase requiere plan de pago, rama de base de pago ni proyecto nuevo.
 
-Proyecto alojado: `rwxysqzurjsrevdhbejy` (plan gratuito). Migración: `supabase/migrations/20261014120000_plan_state_protection.sql` (aditiva e idempotente: `create or replace`, `if not exists`, `drop … if exists`).
+Proyecto alojado: `rwxysqzurjsrevdhbejy` (plan gratuito). Migración: `supabase/migrations/20261202153040_plan_state_protection.sql` (aditiva e idempotente: `create or replace`, `if not exists`, `drop … if exists`).
 
 ## Orden obligatorio (y por qué)
 
@@ -29,7 +29,7 @@ Conector de Supabase (`execute_sql`) o panel SQL. Todas son `SELECT`.
 ```sql
 -- 1.1 Salud e historial
 select version, name from supabase_migrations.schema_migrations order by version desc limit 5;
--- esperado: la última es 20261012200354 (foodos_lite_shopping_list); 20261014120000 NO figura
+-- esperado: la última es 20261012200354 (foodos_lite_shopping_list); 20261202153040 NO figura
 
 -- 1.2 C0 no está aplicado (ni parcialmente): todo debe dar false
 select 'col' k, exists(select 1 from information_schema.columns where table_schema='public' and table_name='nutrition_goals' and column_name='basis_offset_kcal') v
@@ -64,11 +64,11 @@ El plan gratuito no incluye copias gestionadas ni PITR. Procedimiento usado el 0
 ## Fase 3 — Migración (PRODUCCIÓN, tras autorización)
 
 1. Congelar cambios de esquema: ninguna otra migración en la ventana.
-2. Aplicar **solo** `20261014120000_plan_state_protection.sql`, completa y sin editar. Opciones gratuitas:
-   - **A (preferida)**: `supabase db push --linked` con la CLI (requiere `supabase login` y `supabase link --project-ref rwxysqzurjsrevdhbejy` en un equipo con la CLI): registra la versión `20261014120000` en el historial.
-   - **B**: conector `apply_migration` con el contenido exacto del fichero. **Registra una versión con la marca de tiempo del momento** (no `20261014120000`). En ese caso, antes de fusionar, renombrar el fichero de la rama a la versión registrada (commit separado) para que repositorio e historial coincidan. No editar el historial manualmente.
+2. Aplicar **solo** `20261202153040_plan_state_protection.sql`, completa y sin editar. Opciones gratuitas:
+   - **A (preferida)**: `supabase db push --linked` con la CLI (requiere `supabase login` y `supabase link --project-ref rwxysqzurjsrevdhbejy` en un equipo con la CLI): registra la versión `20261202153040` en el historial.
+   - **B (ejecutada el 02/12/2026)**: el conector `apply_migration` registró `20261202153040`. El archivo de esta rama tiene esa versión y su SQL coincide con el registro alojado. No volver a aplicar C0 en este proyecto.
    - **Atomicidad** (ensayada, paso 3.0): la migración y cualquier fallo a mitad van en una sola transacción; si falla, no queda **nada** aplicado. Tras un error, repetir la consulta 1.2: debe volver a dar todo `false` antes de reintentar. Si algo queda a medias (no debería), detener y reconciliar; no reaplicar a ciegas.
-3. La migración deja ``plan_protection_settings.legacy_goal_write_policy = 'allow_unsealed'` (orden seguro). Comprobar:
+3. La migración deja `plan_protection_settings.legacy_goal_write_policy = 'allow_unsealed'` (orden seguro). Comprobar:
 
 ```sql
 -- 3.1 objetos presentes (repetir la consulta 1.2: todo true)
@@ -81,6 +81,8 @@ select p.proname, p.proacl::text from pg_proc p where p.pronamespace='public'::r
 -- 3.5 anon no puede leer las tablas nuevas (debe fallar con 42501 desde la API con la clave anónima)
 ```
 4. Con el **cliente anterior** aún en producción: cuenta QA sintética → editar un ajuste, recargar, comprobar que guarda (`allow_unsealed`). Si falla guardado, permisos o sincronización → **Reversión, fase A**.
+
+**Estado al 02/12/2026:** se aplicó C0 con `allow_unsealed`. Se verificaron ambos triggers, los permisos de lectura/cambio de política y los recuentos de perfiles, objetivos, propuestas, inventario, comidas y FoodOS Lite. Falta la comprobación autenticada de guardado y recarga. El cliente nuevo se publica en una fase separada.
 
 ## Fase 4 — Publicación del cliente (PRODUCCIÓN)
 

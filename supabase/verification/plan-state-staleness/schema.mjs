@@ -13,7 +13,7 @@ import { fileURLToPath } from "node:url";
 import { PGlite } from "@electric-sql/pglite";
 
 export const MIGRATIONS_DIR = fileURLToPath(new URL("../../migrations/", import.meta.url));
-export const C0_MIGRATION = "20261014120000_plan_state_protection.sql";
+export const C0_MIGRATION = "20261202153040_plan_state_protection.sql";
 
 // Migraciones que dependen de Storage (buckets/políticas de objetos) o de trabajo temporal de depuración:
 // no tienen relación con perfil, objetivos ni propuestas.
