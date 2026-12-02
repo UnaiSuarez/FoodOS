@@ -248,13 +248,18 @@ test("E: respuesta VÁLIDA que no se puede reconciliar → no «guardado», pres
   try {
     await gotoSettings(page);
     const markKey = `foodos-plan-recheck-v1-${user.id}`;
+    // `reads` cuenta las peticiones de relectura del plan (fn_plan_state_read con fecha) en cuanto el navegador las emite;
+    // `inFlight` cuántas de ellas aún no han recibido respuesta. Solo se observa esta ruta: no la red en general.
     let reads = 0;
+    let inFlight = 0;
     await page.route(READBACK, async (route) => {
       if (!isGoalReadback(route.request())) return route.continue();
-      reads++;
-      const res = await route.fetch();
-      const body = (await res.json()) as Record<string, unknown>;
-      return route.fulfill({ response: res, json: { ...body, goal: null } }); // válida, pero el objetivo de hoy «no existe»
+      reads++; inFlight++;
+      try {
+        const res = await route.fetch();
+        const body = (await res.json()) as Record<string, unknown>;
+        return await route.fulfill({ response: res, json: { ...body, goal: null } }); // válida, pero el objetivo de hoy «no existe»
+      } finally { inFlight--; }
     });
     await bump(page);
     // Origen de las lecturas (verificado con el servidor simulado del proveedor, plan-state-provider.test.tsx): la
@@ -279,8 +284,12 @@ test("E: respuesta VÁLIDA que no se puede reconciliar → no «guardado», pres
     expect(readsAtExhaustion).toBeLessThanOrEqual(maxLegit);
     // Un temporizador huérfano o un reintento indebido dispararía aquí (600 s virtuales = el doble del mayor retardo).
     for (let i = 0; i < 20; i++) await page.clock.runFor(30_000);
-    await page.waitForLoadState("networkidle"); // ninguna petición en vuelo: lo que haya salido ya se ha contado
-    evidence.E = { lecturasAlAgotar: readsAtExhaustion, lecturasTrasAgotar: reads, maximoLegitimo: maxLegit, estado: await badge(page).textContent(), marcaDurable: true };
+    // Sin `networkidle` (esperaba a TODA la red —realtime, otras peticiones— y no mide lo que importa): se sincroniza con el
+    // navegador con una ida y vuelta (CDP entrega los eventos en orden, así que cualquier relectura emitida antes ya ha pasado
+    // por la ruta y está contada) y se espera, con una condición observable, a que ninguna relectura siga en vuelo.
+    await page.evaluate(() => 0);
+    await expect.poll(() => inFlight, { message: "una relectura del plan sigue en vuelo tras agotar el presupuesto" }).toBe(0);
+    evidence.E = { lecturasAlAgotar: readsAtExhaustion, lecturasTrasAgotar: reads, enVueloTrasAvanzar: inFlight, maximoLegitimo: maxLegit, estado: await badge(page).textContent(), marcaDurable: true };
     expect(reads).toBe(readsAtExhaustion); // sin más peticiones al agotarse el presupuesto
     expect((await badge(page).textContent())?.trim()).toBe("Error al sincronizar");
     expect(await page.evaluate((k) => localStorage.getItem(k) !== null, markKey)).toBe(true);
