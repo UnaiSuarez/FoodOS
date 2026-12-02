@@ -146,34 +146,37 @@ async function deleteFromDiary(page: Page, s: Awaited<ReturnType<typeof scenario
 test("D3: A borra y sincroniza, B restaura el mismo id y A guarda un ajuste antes de enterarse: la entrada sigue", async ({ page }) => {
   // A no recibe actualizaciones en tiempo real: el socket se queda en el navegador y nunca llega al servidor.
   await page.routeWebSocket(/\/realtime\/v1\//, () => {});
+  // Cambiar de vista vuelve a montar la app y relee el servidor, así que A borra y guarda SIN salir de Ajustes:
+  // la cuenta es «admin» en este servidor desechable y usa «Limpiar registro del día actual» (la única entrada
+  // de hoy es la objetivo).
   const s = await scenario(page, "g3");
   try {
-    const row = await deleteFromDiary(page, s);
-    await expect.poll(async () => (await serverIds(s.c, s.user.id)).length, { timeout: 60_000 }).toBe(501);
-    await s.sync.synced();
-    // Navegación interna (sin recargar): una recarga volvería a leer el servidor.
-    await page.getByRole("button", { name: "Ir a Ajustes" }).click();
-    await expect(page.locator('input[type="range"]').first()).toBeVisible();
-    await s.sync.synced();
+    const row = await s.c.from("food_log").select("*").eq("user_id", s.user.id).eq("item_name", TARGET).single();
+    if (row.error) throw new Error(`entrada a borrar: ${row.error.message}`);
+    let diaryReads = 0;
+    page.on("request", (r) => { if (r.method() === "GET" && r.url().includes("/rest/v1/food_log?") && r.url().includes("client_meta")) diaryReads++; });
 
-    const restored = await s.c.from("food_log").insert(row); // «dispositivo B»: misma cuenta, mismo id
+    await page.getByRole("button", { name: /Limpiar registro del día actual/ }).click();
+    await page.getByRole("button", { name: "Limpiar registro", exact: true }).click();
+    await expect.poll(async () => (await serverIds(s.c, s.user.id)).includes(String(row.data.id)), { timeout: 60_000, message: "el borrado no llegó al servidor" }).toBe(false);
+    await s.sync.synced();
+    expect(await serverIds(s.c, s.user.id)).toEqual(s.all.filter((id) => id !== row.data.id));
+
+    const restored = await s.c.from("food_log").insert(row.data); // «dispositivo B»: misma cuenta, mismo id
     if (restored.error) throw new Error(`restaurar: ${restored.error.message}`);
     expect(await serverIds(s.c, s.user.id)).toEqual(s.all);
-    const aLaTiene = await page.evaluate((id) => Object.keys(localStorage).filter((k) => k.startsWith("foodos-user-state-v2-"))
-      .some((k) => ((JSON.parse(localStorage.getItem(k) ?? "{}").state?.foodLog ?? []) as Array<{ id: string }>).some((e) => e.id === id)), row.id);
-    expect(aLaTiene, "A ya había recibido la entrada restaurada: la prueba no sería válida").toBe(false);
 
     const from = s.sync.writes.length;
     await page.locator('input[type="range"]').first().fill("6");
     await expect.poll(() => s.sync.writes.slice(from).filter((w) => w === "POST food_log").length, { timeout: 60_000, message: "A no sincronizó el diario" }).toBeGreaterThan(0);
     await s.sync.synced();
     const after = await serverIds(s.c, s.user.id);
-    evidence.D3 = { sembradas: s.all.length, trasBorrarYRestaurar: s.all.length, trasAjusteDeA: after.length, borradosDeATrasRestaurar: s.sync.writes.slice(from).filter((w) => w === "DELETE food_log").length };
+    evidence.D3 = { sembradas: s.all.length, trasBorrarYRestaurar: s.all.length, trasAjusteDeA: after.length, borradosDeATrasRestaurar: s.sync.writes.slice(from).filter((w) => w === "DELETE food_log").length, lecturasDelDiarioDeA: diaryReads };
     console.log(`D3 ${JSON.stringify(evidence.D3)}`);
+    expect(diaryReads, "A releyó el diario: la prueba no sería válida").toBe(0);
     expect(after).toEqual(s.all);
   } finally { await deleteQaUser(s.user); }
 });
-
 test("D4: si el borrado falla se conserva y se reintenta tras recargar", async ({ page }) => {
   const s = await scenario(page, "g4");
   try {
