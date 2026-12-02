@@ -449,7 +449,7 @@ function DashboardInner() {
         // localStorage lleno o no disponible: no bloquea la importación,
         // solo se pierde la posibilidad de deshacer.
       }
-      mutate((draft) => Object.assign(draft, validation.clean));
+      mutate((draft) => { Object.assign(draft, validation.clean); });
       const skipped = validation.ignored.length;
       showToast(
         `Datos importados${skipped > 0 ? ` (${skipped} ${skipped === 1 ? "campo ignorado" : "campos ignorados"} por no ser válidos)` : ""} — si algo no cuadra, usa "Restaurar copia" para deshacer.`,
