@@ -40,7 +40,12 @@ Con completitud desconocida o histórico de objetivos en carga/error, la revisi�
 
 ## 4. Hallazgo fuera de alcance: la sincronización borra filas del diario que no cargó (V3.1, en `v1.0.0`)
 
-`pullState` lee el diario con `limit(500)`; `pushState` → `syncTable("food_log")` **borra del servidor las filas cuyo id no está en el estado local**. Una cuenta con más de 500 filas perdería las más antiguas en la primera sincronización completa. Reproducido con el `data-layer` real contra un servidor en memoria (520 filas → 500 tras un `pull` + `push` sin tocar el diario). La medición contra el stack desechable está en la evidencia `V3` de `comparison.stack.ts`. **No se corrige en esta entrega.** No se ha consultado producción.
+`pullState` lee el diario con `limit(500)`; `pushState` → `syncTable("food_log")` **borra del servidor las filas cuyo id no está en el estado local**. Una cuenta con más de 500 filas pierde las más antiguas en la primera sincronización completa.
+
+- `data-layer` real contra un servidor en memoria: 520 filas → 500 tras un `pull` + `push` sin tocar el diario.
+- Stack desechable (Auth + PostgREST + Postgres 17), evidencia `V3` de `comparison.stack.ts`: 502 filas sintéticas sembradas → **500 solo con iniciar sesión**, sin editar nada; la tarjeta no escribió.
+
+**No se corrige en esta entrega** y conviene tratarlo aparte y antes: es pérdida de datos. No se ha consultado producción.
 
 Consecuencia para la comparación: no puede detectar filas ya borradas; por eso la regla 1 no se levanta aunque el servidor coincida.
 
