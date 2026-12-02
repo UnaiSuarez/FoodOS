@@ -26,7 +26,8 @@ import {
   TriangleAlert,
   type LucideIcon,
 } from "lucide-react";
-import { FoodOSProvider, useFoodOS, useFoodOSUI, getMascot, resolveHydrationUiMode } from "@/lib/state";
+import { FoodOSProvider, useFoodOS, useFoodOSUI, getMascot, resolveHydrationUiMode, defaultState } from "@/lib/state";
+import { validateImportedState } from "@/lib/import-validation";
 import { VIEWS, NAV_GROUPS, type ViewId } from "@/lib/dashboard-views";
 import { SyncStatusBadge } from "./SyncStatusBadge";
 import { QuickAddButton } from "./QuickAddButton";
@@ -430,8 +431,11 @@ function DashboardInner() {
         parsed && typeof parsed === "object" && "state" in parsed && "exportVersion" in parsed
           ? parsed.state
           : parsed;
-      if (typeof imported !== "object" || imported === null || !Array.isArray(imported.inventory)) {
-        throw new Error("formato no reconocido");
+      // E17-02: validación estructural ANTES de tocar nada; solo se aplican los campos conocidos y compatibles.
+      const validation = validateImportedState(imported, defaultState as unknown as Record<string, unknown>);
+      if (!validation.ok) {
+        showToast(`El archivo no es un export válido de FoodOS: ${validation.reason}`);
+        return;
       }
       // E17-04: copia de seguridad del estado actual ANTES de sobrescribir —
       // sin esto, importar el archivo equivocado (viejo, de otra cuenta...)
@@ -445,8 +449,11 @@ function DashboardInner() {
         // localStorage lleno o no disponible: no bloquea la importación,
         // solo se pierde la posibilidad de deshacer.
       }
-      mutate((draft) => Object.assign(draft, imported));
-      showToast('Datos importados — si algo no cuadra, usa "Restaurar copia" para deshacer.');
+      mutate((draft) => Object.assign(draft, validation.clean));
+      const skipped = validation.ignored.length;
+      showToast(
+        `Datos importados${skipped > 0 ? ` (${skipped} ${skipped === 1 ? "campo ignorado" : "campos ignorados"} por no ser válidos)` : ""} — si algo no cuadra, usa "Restaurar copia" para deshacer.`,
+      );
     } catch {
       showToast("El archivo no es un export válido de FoodOS");
     }
