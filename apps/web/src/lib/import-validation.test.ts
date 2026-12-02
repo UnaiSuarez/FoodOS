@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { buildDemoFoodLog, defaultState } from "./state";
-import { validateImportedState } from "./import-validation";
+import { validateImportedState, inventoryRowId } from "./import-validation";
+import { ensureUuid } from "./utils";
 
 const ref = defaultState as unknown as Record<string, unknown>;
 const item = (over: Record<string, unknown> = {}) => ({ id: "a", name: "Arroz", qty: 1, unit: "kg", storage: "Despensa", expires: "2030-01-01", price: 1, kcal: 350, protein: 7, ...over });
@@ -109,6 +110,34 @@ describe("validateImportedState (E17-02)", () => {
     }
   });
 
+  const U1 = "123e4567-e89b-42d3-a456-426614174000";
+
+  it("identificadores: dos alimentos con el MISMO id → rechaza el archivo entero, nombra a los dos y no elige ninguno", () => {
+    for (const id of [U1, "viejo-1"]) {
+      const r = validateImportedState(valid({ inventory: [item({ id, name: "Arroz" }), item({ id, name: "Lentejas" })] }), ref);
+      expect(r.ok).toBe(false);
+      if (!r.ok) { expect(r.reason).toContain("«Arroz»"); expect(r.reason).toContain("«Lentejas»"); expect(r.reason).toContain("mismo identificador"); }
+    }
+  });
+
+  it("identificadores: dos uuid que solo difieren en mayúsculas coinciden (PostgreSQL no distingue) → rechaza", () => {
+    const r = validateImportedState(valid({ inventory: [item({ id: U1.toLowerCase(), name: "Arroz" }), item({ id: U1.toUpperCase(), name: "Lentejas" })] }), ref);
+    expect(r.ok).toBe(false);
+  });
+
+  it("identificadores: dos ids distintos que coinciden tras la normalización de la sincronización (ensureUuid) → rechaza", () => {
+    // un id antiguo no-uuid y el uuid determinista al que se convierte
+    const antiguo = "viejo-1";
+    expect(inventoryRowId(antiguo)).toBe(ensureUuid(antiguo).toLowerCase());
+    const r = validateImportedState(valid({ inventory: [item({ id: antiguo, name: "Arroz" }), item({ id: ensureUuid(antiguo).toUpperCase(), name: "Lentejas" })] }), ref);
+    expect(r.ok).toBe(false);
+  });
+
+  it("identificadores: los ids antiguos y los uuid que son únicos tras normalizar se siguen aceptando", () => {
+    const r = validateImportedState(valid({ inventory: [item({ id: "viejo-1" }), item({ id: "viejo-2" }), item({ id: "7" }), item({ id: U1 }), item({ id: "223e4567-e89b-42d3-a456-426614174000" })] }), ref);
+    expect(r.ok).toBe(true);
+    expect(r.ok && (r.clean.inventory as unknown[]).length).toBe(5);
+  });
   it("el aviso nombra el alimento y el campo", () => {
     const r = validateImportedState(valid({ inventory: [item({ name: "Arroz basmati", qty: -3 })] }), ref);
     expect(!r.ok && r.reason).toContain("«Arroz basmati»");

@@ -6,6 +6,7 @@
 // Es una validación estructural mínima: no comprueba cada propiedad opcional de cada registro.
 
 import type { StorageName } from "@foodos/types";
+import { ensureUuid } from "./utils";
 
 type Json = unknown;
 type Obj = Record<string, unknown>;
@@ -62,6 +63,25 @@ export function inventoryRecordProblem(r: Json): string | null {
   if (!absent(r.brand) && !isStr(r.brand)) return `${label} tiene una marca no válida`;
   if (!absent(r.imageUrl) && !isStr(r.imageUrl)) return `${label} tiene una imagen no válida`;
   if (!absent(r.allergenTags) && !(Array.isArray(r.allergenTags) && r.allergenTags.every(isStr))) return `${label} tiene alérgenos no válidos`;
+  return null;
+}
+/**
+ * Identificador con el que cada alimento llega a Supabase: `ensureUuid` (el mismo de `pushState`) y, como PostgreSQL
+ * compara los uuid sin distinguir mayúsculas, en minúsculas. Dos registros con el mismo valor harían fallar el
+ * upsert completo (21000: «ON CONFLICT DO UPDATE command cannot affect row a second time»).
+ */
+export const inventoryRowId = (id: string): string => ensureUuid(id).toLowerCase();
+
+/** Primer par de alimentos que terminan con el mismo identificador; `null` si todos son únicos. No decide cuál conservar. */
+export function duplicateInventoryIds(list: readonly Obj[]): { first: string; second: string } | null {
+  const seen = new Map<string, string>();
+  for (const r of list) {
+    if (!isStr(r.id) || !isName(r.name)) continue; // los registros inválidos ya se rechazan por otro motivo
+    const key = inventoryRowId(r.id);
+    const previous = seen.get(key);
+    if (previous !== undefined) return { first: previous, second: r.name.trim() };
+    seen.set(key, r.name.trim());
+  }
   return null;
 }
 /** Campos mínimos por registro, según los tipos de `@foodos/types` y lo que las vistas leen sin comprobar. */
@@ -130,6 +150,16 @@ export function validateImportedState(imported: Json, reference: Obj): ImportVal
     const problem = imported.inventory.map(inventoryRecordProblem).find((p) => p !== null);
     return { ok: false, reason: `Inventario no válido: ${problem ?? "hay registros inválidos"}.` };
   }
+  // Identificadores únicos tras la misma normalización que la sincronización: si no, se rechaza el archivo entero
+  // (no se elige qué registro conservar ni se reasignan identificadores en silencio).
+  const dup = duplicateInventoryIds(imported.inventory as Obj[]);
+  if (dup) {
+    return {
+      ok: false,
+      reason: `Inventario no válido: «${dup.first.slice(0, 40)}» y «${dup.second.slice(0, 40)}» tienen el mismo identificador (se comparan sin distinguir mayúsculas de minúsculas). No se importa nada para no elegir uno de los dos.`,
+    };
+  }
+
   const clean: Obj = {};
   const applied: string[] = [];
   const ignored: string[] = [];

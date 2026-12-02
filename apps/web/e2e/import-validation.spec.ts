@@ -99,3 +99,40 @@ test("un archivo ANTIGUO (formato plano, sin envoltorio y con los campos opciona
   await page.goto("/dashboard/inventory"); // la vista funciona con campos ausentes (sin caducidad, precio ni macros)
   await expect(page.getByText("Lentejas antiguas").first()).toBeVisible();
 });
+
+// Identificadores duplicados: la sincronización haría fallar el upsert (21000) tras anunciar «importado». Se rechaza el archivo
+// entero y el inventario anterior —con datos— queda IDÉNTICO, también tras recargar.
+const INVENTARIO_PREVIO = [
+  { id: "55555555-5555-4555-8555-555555555551", name: "Garbanzos previos", qty: 2, unit: "kg", storage: "Despensa", expires: "2030-01-01", price: 1.5, kcal: 360, protein: 20 },
+  { id: "55555555-5555-4555-8555-555555555552", name: "Leche previa", qty: 6, unit: "L", storage: "Nevera", expires: "2030-02-02", price: 0.9, kcal: 45, protein: 3 },
+];
+const U = "123e4567-e89b-42d3-a456-426614174000";
+const DUPLICADOS: Array<{ nombre: string; inventory: Array<Record<string, unknown>> }> = [
+  { nombre: "mismo id en dos alimentos", inventory: [{ id: U, name: "Arroz", qty: 1, unit: "kg", storage: "Despensa" }, { id: U, name: "Lentejas", qty: 1, unit: "kg", storage: "Despensa" }] },
+  { nombre: "mismo uuid en mayúsculas y minúsculas", inventory: [{ id: U.toLowerCase(), name: "Arroz", qty: 1, unit: "kg", storage: "Despensa" }, { id: U.toUpperCase(), name: "Lentejas", qty: 1, unit: "kg", storage: "Despensa" }] },
+  { nombre: "id antiguo repetido", inventory: [{ id: "viejo-1", name: "Arroz", qty: 1, unit: "kg", storage: "Despensa" }, { id: "viejo-1", name: "Lentejas", qty: 1, unit: "kg", storage: "Despensa" }] },
+];
+
+for (const caso of DUPLICADOS) {
+  test(`regresión: ${caso.nombre} → se rechaza todo y el inventario anterior sigue idéntico tras el rechazo y la recarga`, async ({ page }) => {
+    await page.addInitScript((inventory) => {
+      if (!localStorage.getItem("foodos-appweb-state-v1")) localStorage.setItem("foodos-appweb-state-v1", JSON.stringify({ inventory, weeklyBudget: 55 }));
+    }, INVENTARIO_PREVIO);
+    const inventario = () => page.evaluate(() => JSON.stringify((JSON.parse(localStorage.getItem("foodos-appweb-state-v1") ?? "{}") as { inventory?: unknown }).inventory));
+    await page.goto("/dashboard/settings", { waitUntil: "networkidle" });
+    const antes = await inventario();
+    expect(JSON.parse(antes)).toHaveLength(2);
+    const archivo = JSON.stringify({ inventory: caso.inventory, weeklyBudget: 999 });
+    await page.locator('input[type="file"]').setInputFiles({ name: "duplicado.json", mimeType: "application/json", buffer: Buffer.from(archivo) });
+    await expect(page.locator(".toast")).toContainText("mismo identificador");
+    await expect(page.locator(".toast")).toContainText("«Arroz»");
+    await page.waitForTimeout(600); // el guardado local tiene debounce: si algo se hubiera aplicado, ya estaría escrito
+    expect(await inventario()).toBe(antes);
+    await page.reload({ waitUntil: "networkidle" });
+    expect(await inventario()).toBe(antes);
+    await page.goto("/dashboard/inventory");
+    await expect(page.getByText("Garbanzos previos").first()).toBeVisible();
+    await expect(page.getByText("Leche previa").first()).toBeVisible();
+    await expect(page.getByText("Lentejas")).toHaveCount(0);
+  });
+}
