@@ -1,0 +1,138 @@
+# C0 — concurrencia REAL del estado de plan, sobre un PostgreSQL 17 aislado y desechable del propio runner.
+# No toca Supabase, producción ni secretos. Trabajo separado del job `ci` a propósito: si tarda o falla por
+# infraestructura no bloquea el type-check/vitest, pero DEBE estar en verde antes de dar por validada la
+# protección frente a carreras (ver docs/NUTRITION_V4_C0_PLAN_STATE_PROTECTION.md).
+#
+# Instalación aislada y reproducible: la carpeta de verificación vive DENTRO del monorepo (workspaces de npm),
+# y `npm install` allí falló con «Cannot read properties of null (reading 'edgesOut')» (run 38899575343). Por eso
+# se instala con pnpm, con lockfile propio versionado (pnpm-lock.yaml), `--frozen-lockfile` (falla si el
+# lockfile no coincide con package.json) e `--ignore-workspace` (no mira el package.json de la raíz).
+name: Plan-state concurrency
+
+on:
+  pull_request:
+    paths:
+      - "supabase/migrations/**"
+      - "supabase/verification/plan-state-staleness/**"
+      - ".github/workflows/plan-state-concurrency.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: plan-state-concurrency-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  postgres17-multi-connection:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      DATABASE_URL: postgres://postgres:postgres@localhost:5432/postgres
+    defaults:
+      run:
+        working-directory: supabase/verification/plan-state-staleness
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Instalar pnpm (versión fijada)
+        working-directory: .
+        timeout-minutes: 3
+        run: npm install --global pnpm@11.25.0 --no-audit --no-fund
+
+      - name: Instalar dependencias de la verificación (lockfile congelado, fuera del workspace)
+        timeout-minutes: 5
+        run: pnpm install --frozen-lockfile --ignore-workspace
+
+      - name: Versiones resueltas (evidencia)
+        timeout-minutes: 2
+        run: |
+          node --version
+          pnpm --version
+          pnpm ls --depth 0
+          node -e "import('pg').then(async ({default: pg}) => { const c = new pg.Client({connectionString: process.env.DATABASE_URL, connectionTimeoutMillis: 10000}); try { await c.connect(); console.log((await c.query('select version() as v')).rows[0].v); } finally { await c.end(); } })"
+
+      - name: Carreras reales (varias conexiones)
+        timeout-minutes: 8
+        run: node concurrency/run.mjs
+
+  c0-migration-dry-run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: supabase/setup-cli@v1
+        with:
+          version: 3.5.0
+      - name: Simular C0 con la CLI y el historial de FoodOS del 02/12/2026
+        env:
+          PG_CONTAINER: ${{ job.services.postgres.id }}
+        run: |
+          set -euo pipefail
+          docker exec -i "$PG_CONTAINER" psql -U postgres -v ON_ERROR_STOP=1 <<'SQL'
+          create schema supabase_migrations;
+          create table supabase_migrations.schema_migrations (version text primary key, statements text[], name text);
+          copy supabase_migrations.schema_migrations (version) from stdin;
+          20260629120159
+          20260629213827
+          20260630000000
+          20260701000000
+          20260701000001
+          20260701222328
+          20260707103518
+          20260713132657
+          20260713134758
+          20260714074136
+          20260729222903
+          20260819124430
+          20260819180000
+          20260819190139
+          20260820072811
+          20260821202150
+          20260821202202
+          20260828190000
+          20260908120000
+          20260924190000
+          20261011164816
+          20261012183839
+          20261012192149
+          20261012200354
+          \.
+          SQL
+          url=postgresql://postgres:postgres@127.0.0.1:5432/postgres
+          supabase --version
+          supabase db push --dry-run --db-url "$url" 2>&1 | tee "$RUNNER_TEMP/c0-dry-run.txt"
+          pending=$(grep -oE '[0-9]{14}_[a-z0-9_]+\.sql' "$RUNNER_TEMP/c0-dry-run.txt" | sort -u)
+          test "$pending" = '20261202153040_plan_state_protection.sql'
+          history=$(docker exec "$PG_CONTAINER" psql -U postgres -Atc 'select count(*) from supabase_migrations.schema_migrations')
+          test "$history" = '24'
+          echo "Única migración pendiente: $pending. Historial simulado intacto: $history versiones."
