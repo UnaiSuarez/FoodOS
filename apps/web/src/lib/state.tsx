@@ -21,6 +21,7 @@ import { DEMO_RECIPES } from "./recipes";
 import { getMascot } from "./mascots";
 import { applyEngineVersionTransition, calcDailyTargets, classifyDayAdherence, getAdherenceStreakFromStatuses, isGymDay, monthlyAmountOf, NUTRITION_ENGINE_VERSION, sanitizeNutritionGoalsLedger, weeklyCycle } from "./nutrition";
 import { findExactFood } from "./food-db";
+import { trackFoodLogDeletions } from "./food-log-deletions";
 import { hasAtMostTwoDecimals } from "./pg-numeric";
 import { handlePlanReadback, newPlanReconcileBudget, planOutcomeAck, sanitizeProfilePlanFields, type PlanReconcileBudget } from "./plan-state";
 import { addDaysToDateKey, convertQty, dateFromKey, dateOffset, daysUntil, eur, massUnitFromGrams, mealTypeFromTime, namesMatch, seededJitter, todayMinus, todayPlus, toGrams, uid } from "./utils";
@@ -1619,6 +1620,8 @@ export function FoodOSProvider({ children }: { children: ReactNode }) {
         return draft;
       }
 
+      // El diario remoto solo pierde filas que una acción del usuario haya quitado (ver food-log-deletions.ts).
+      trackFoodLogDeletions(current, draft);
       const epoch = remote.sessionEpoch;
       const written = outbox.recordMutation(userId, draft, outbox.getTabClientId());
       if (!written.ok) {
@@ -1894,8 +1897,10 @@ export function FoodOSProvider({ children }: { children: ReactNode }) {
       date: todayMinus(13 - i),
       kg: Math.round((78.4 - i * 0.12 + (weightJitter() - 0.5) * 0.3) * 10) / 10,
     }));
-    saveLocalState(demo);
     const userId = remote.user?.id ?? null;
+    // «Cargar datos demo» sustituye el diario: quita las entradas que este dispositivo tenía (no las no cargadas).
+    if (userId) trackFoodLogDeletions(planStateRef.current, demo);
+    saveLocalState(demo);
     if (userId) {
       const written = outbox.recordMutation(userId, demo, outbox.getTabClientId());
       if (written.ok && written.envelope.pending) {

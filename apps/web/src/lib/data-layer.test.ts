@@ -363,7 +363,7 @@ describe("pushState — perfil", () => {
     // Mejor esfuerzo: el resto de tablas se intenta igualmente (son
     // independientes del perfil) — no se corta la cadena al primer fallo.
     expect(calls.some((c) => c.table === "nutrition_goals" && c.op === "upsert")).toBe(true);
-    expect(calls.some((c) => c.table === "food_log" && c.op === "select")).toBe(true);
+    expect(calls.some((c) => c.table === "ingresos_fuentes" && c.op === "select")).toBe(true);
   });
 
   it("guarda el perfil con upsert (nunca con un update que podría no afectar ninguna fila en silencio)", async () => {
@@ -551,9 +551,24 @@ describe("pushState — eliminaciones (syncTable)", () => {
 
     await expect(remote.pushState(testCtx(), makeState())).rejects.toThrow(/inventario.*permiso denegado/);
 
-    // Mejor esfuerzo: food_log (tabla independiente, más adelante en la
-    // secuencia) se intentó igualmente pese al fallo de inventario.
-    expect(calls.some((c) => c.table === "food_log" && c.op === "select")).toBe(true);
+    // Mejor esfuerzo: ingresos_fuentes (tabla independiente, más adelante en
+    // la secuencia) se intentó igualmente pese al fallo de inventario.
+    expect(calls.some((c) => c.table === "ingresos_fuentes" && c.op === "select")).toBe(true);
+  });
+
+  it("el diario nunca se borra por ausencia: ni lee ids ni borra si no hay borrados anotados", async () => {
+    const calls = setup(successConfig());
+    await remote.pushState(testCtx(), makeState());
+    expect(calls.filter((c) => c.table === "food_log" && (c.op === "select" || c.op === "delete"))).toEqual([]);
+  });
+
+  it("un fallo al borrar una entrada anotada del diario se propaga", async () => {
+    const config = successConfig();
+    config.food_log = { delete: { error: { message: "permiso denegado" } } };
+    setup(config);
+    const state = makeState();
+    state.deletedFoodLogIds = ["11111111-1111-1111-1111-111111111111"];
+    await expect(remote.pushState(testCtx(), state)).rejects.toThrow(/diario.*permiso denegado/);
   });
 
   it("un fallo en la lectura previa al borrado de una tabla se propaga sin intentar el delete", async () => {

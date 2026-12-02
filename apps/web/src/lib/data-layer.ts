@@ -22,6 +22,7 @@ import * as outbox from "./outbox";
 import { getSupabase } from "./supabase";
 import { ensureUuid, mealTypeFromTime, todayPlus } from "./utils";
 import { sanitizeFoodLogProvenance } from "./food-log-provenance";
+import { pendingFoodLogDeletes } from "./food-log-deletions";
 import { inventoryProvenanceFromColumn, inventoryProvenanceToColumn } from "./inventory-provenance-persistence";
 import { parsePlanReadback, sanitizePlanDate, sanitizePlanOffset, type PlanReadback, type PlanReadbackAck } from "./plan-state";
 
@@ -2454,10 +2455,13 @@ class RemoteAdapter {
     );
     checkAlive();
 
+    // El diario NO usa syncTable: `state.foodLog` es parcial (pullState carga como mucho 500 filas), así que
+    // una fila ausente no es un borrado. Solo se borra lo que el usuario quitó (state.deletedFoodLogIds).
     await this.trySyncTable(failures, "diario", () =>
-      this.syncTable(
-        "food_log",
+      this.syncFoodLog(
+        userId,
         state.foodLog,
+        pendingFoodLogDeletes(state),
         (entry) => ({
           id: ensureUuid(entry.id),
           user_id: userId,
@@ -2484,8 +2488,7 @@ class RemoteAdapter {
             // servidor como una entrada real. client_meta es JSONB: sin cambio de esquema.
             ...sanitizeFoodLogProvenance(entry),
           },
-        }),
-        { user_id: userId }
+        })
       )
     );
 
@@ -2509,7 +2512,32 @@ class RemoteAdapter {
     }
   }
 
+  /** Diario: upsert de las entradas presentes + borrado SOLO de los ids que el usuario quitó. No lee los ids
+      del servidor ni deduce nada de lo que falte. El borrado es idempotente; si falla, lanza y se reintenta
+      el mismo snapshot, que conserva la lista. En lotes para no alargar la URL del filtro `in`. */
+  private async syncFoodLog<T extends { id: string }>(
+    userId: string,
+    items: T[],
+    deletedIds: string[],
+    toRow: (item: T) => Record<string, unknown> & { id: string },
+  ): Promise<void> {
+    const client = this.client!;
+    const rows = items.map(toRow);
+    items.forEach((item, index) => {
+      item.id = rows[index].id;
+    });
+    if (rows.length) {
+      const { error } = await client.from("food_log").upsert(rows, { onConflict: "id" });
+      if (error) throw error;
+    }
+    for (let i = 0; i < deletedIds.length; i += 100) {
+      const { error } = await client.from("food_log").delete().eq("user_id", userId).in("id", deletedIds.slice(i, i + 100));
+      if (error) throw error;
+    }
+  }
+
   // Upsert de filas actuales + delete de las que desaparecieron del estado.
+  // OJO: solo es correcto si `items` contiene TODAS las filas del servidor (ver syncFoodLog para el diario).
   private async syncTable<T extends { id: string }>(
     table: string,
     items: T[],

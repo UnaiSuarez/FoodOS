@@ -1142,6 +1142,12 @@ export interface FoodOSState {
   workoutLog: WorkoutSession[];
   /** Pasos registrados por dia (manual): { "2026-07-01": 6500 }. */
   stepsLog: Record<string, number>;
+  /** Ids (uuid en minúsculas) de entradas del diario que la persona ha QUITADO
+   *  en este dispositivo desde la última lectura remota. Es la ÚNICA razón por
+   *  la que la sincronización borra filas de `food_log`: que una fila no esté
+   *  en `foodLog` no significa que se haya borrado (la lectura carga como mucho
+   *  500). Solo con cuenta; viaja con el pendiente de la cola de salida. */
+  deletedFoodLogIds?: string[];
   /** Propuesta de ajuste adaptativo pendiente de decisión (null si no hay
       ninguna, o si la última ya fue aceptada/rechazada) — viene de
       nutrition_adjustment_proposals, se refresca en cada pull remoto. */
