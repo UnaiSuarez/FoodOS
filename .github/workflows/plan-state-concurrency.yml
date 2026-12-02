@@ -72,3 +72,67 @@ jobs:
       - name: Carreras reales (varias conexiones)
         timeout-minutes: 8
         run: node concurrency/run.mjs
+
+  c0-migration-dry-run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: supabase/setup-cli@v1
+        with:
+          version: 3.5.0
+      - name: Simular C0 con la CLI y el historial de FoodOS del 02/12/2026
+        env:
+          PG_CONTAINER: ${{ job.services.postgres.id }}
+        run: |
+          set -euo pipefail
+          docker exec -i "$PG_CONTAINER" psql -U postgres -v ON_ERROR_STOP=1 <<'SQL'
+          create schema supabase_migrations;
+          create table supabase_migrations.schema_migrations (version text primary key, statements text[], name text);
+          copy supabase_migrations.schema_migrations (version) from stdin;
+          20260629120159
+          20260629213827
+          20260630000000
+          20260701000000
+          20260701000001
+          20260701222328
+          20260707103518
+          20260713132657
+          20260713134758
+          20260714074136
+          20260729222903
+          20260819124430
+          20260819180000
+          20260819190139
+          20260820072811
+          20260821202150
+          20260821202202
+          20260828190000
+          20260908120000
+          20260924190000
+          20261011164816
+          20261012183839
+          20261012192149
+          20261012200354
+          \.
+          SQL
+          url=postgresql://postgres:postgres@127.0.0.1:5432/postgres
+          supabase --version
+          supabase db push --dry-run --db-url "$url" 2>&1 | tee "$RUNNER_TEMP/c0-dry-run.txt"
+          pending=$(grep -oE '[0-9]{14}_[a-z0-9_]+\.sql' "$RUNNER_TEMP/c0-dry-run.txt" | sort -u)
+          test "$pending" = '20261014120000_plan_state_protection.sql'
+          history=$(docker exec "$PG_CONTAINER" psql -U postgres -Atc 'select count(*) from supabase_migrations.schema_migrations')
+          test "$history" = '24'
+          echo "Única migración pendiente: $pending. Historial simulado intacto: $history versiones."
