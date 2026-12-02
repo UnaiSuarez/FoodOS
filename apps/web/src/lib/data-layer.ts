@@ -808,6 +808,47 @@ class RemoteAdapter {
   }
 
   /**
+   * SOLO LECTURA — identificadores de TODAS las filas del diario del servidor
+   * dentro de una ventana, paginando hasta agotar el recuento exacto. La usa la
+   * comparación v3.1/v4 para acreditar que el diario cargado (que pullState
+   * limita a 500 filas) contiene la ventana entera. No toca el estado, la cola
+   * de salida ni el almacenamiento. `exact:false` = no se pudieron recorrer
+   * todas las filas; nunca se presenta como completo.
+   */
+  async getFoodLogWindowIds(
+    fromDateKey: string,
+    toDateKey: string,
+  ): Promise<{ ok: true; ids: string[]; exact: boolean } | { ok: false; error: string }> {
+    if (!this.client || !this.user) return { ok: false, error: "sin sesión" };
+    const userId = this.user.id;
+    const PAGE = 500;
+    const MAX_PAGES = 40;
+    const ids: string[] = [];
+    try {
+      for (let page = 0; page < MAX_PAGES; page++) {
+        const { data, error, count } = await this.client
+          .from("food_log")
+          .select("id", { count: "exact" })
+          .eq("user_id", userId)
+          .gte("log_date", fromDateKey)
+          .lte("log_date", toDateKey)
+          .order("id", { ascending: true })
+          .range(ids.length, ids.length + PAGE - 1);
+        if (error) return { ok: false, error: errorMessage(error) };
+        if (this.user?.id !== userId) return { ok: false, error: "la sesión cambió durante la lectura" };
+        const rows = (data ?? []) as Array<{ id: string }>;
+        ids.push(...rows.map((r) => String(r.id)));
+        if (typeof count !== "number") return { ok: true, ids, exact: false };
+        if (ids.length >= count) return { ok: true, ids, exact: new Set(ids).size === count };
+        if (rows.length === 0) break;
+      }
+      return { ok: true, ids, exact: false };
+    } catch (err) {
+      return { ok: false, error: errorMessage(err) };
+    }
+  }
+
+  /**
    * Objetivos calóricos históricos por fecha (nutrition_goals), para
    * construir el targetByDate real que necesita calcIntakeCoverage — ver
    * docs/NUTRITION_V3_DECISIONES.md §2.3. La tabla ya guarda una fila por

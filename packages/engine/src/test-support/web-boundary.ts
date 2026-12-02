@@ -46,11 +46,15 @@ export function walkSourceFiles(dir: string): string[] {
 /**
  * Rutas (relativas a apps/web/src, con "/" como separador, p. ej.
  * "lib/nutrition-v4-coverage-gateway.ts") autorizadas a mencionar el
- * paquete — hoy, exactamente una: el gateway explícito de Nutrition v4.
- * Un archivo fuera de esta lista que mencione el paquete sigue fallando
- * exactamente igual que antes de esta excepción.
+ * paquete — exactamente dos: los gateways de solo lectura de Nutrition v4
+ * (cobertura, y revisión para la comparación v3.1/v4), cuya superficie fija
+ * web-gateway-boundary.test.ts. Un archivo fuera de esta lista que mencione
+ * el paquete sigue fallando exactamente igual que antes.
  */
-export const WEB_ENGINE_ALLOWLIST: readonly string[] = ["lib/nutrition-v4-coverage-gateway.ts"];
+export const WEB_ENGINE_ALLOWLIST: readonly string[] = [
+  "lib/nutrition-v4-coverage-gateway.ts",
+  "lib/nutrition-v4-review-gateway.ts",
+];
 
 /**
  * Archivos de apps/web/src que mencionan el paquete de kernels COMO

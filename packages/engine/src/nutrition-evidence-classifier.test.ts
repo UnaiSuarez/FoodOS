@@ -688,7 +688,7 @@ describe("confirmación estructural — apps/web solo llega a @foodos/engine por
     expect(findWebSrcBoundaryOffenders(repoRootFrom(import.meta.url))).toEqual([]);
   });
 
-  it("la lista de excepciones tiene exactamente una entrada — el gateway de Nutrition v4, nada más", () => {
-    expect(WEB_ENGINE_ALLOWLIST).toEqual(["lib/nutrition-v4-coverage-gateway.ts"]);
+  it("la lista de excepciones tiene exactamente dos entradas — los gateways de solo lectura de Nutrition v4, nada más", () => {
+    expect(WEB_ENGINE_ALLOWLIST).toEqual(["lib/nutrition-v4-coverage-gateway.ts", "lib/nutrition-v4-review-gateway.ts"]);
   });
 });

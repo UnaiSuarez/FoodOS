@@ -8,6 +8,7 @@ import { exportFoodDiaryCSV, exportFinancesCSV, exportWeightCSV } from "@/lib/ex
 import { addDaysToDateKey, uid } from "@/lib/utils";
 import { syntheticSeedMealsForDate } from "@/lib/food-log-entries";
 import { NutritionV4CoveragePanel } from "../NutritionV4CoveragePanel";
+import { NutritionV4ComparisonPanel } from "../NutritionV4ComparisonPanel";
 import { Modal } from "../Modal";
 import { StyleGuideModal } from "../StyleGuideModal";
 
@@ -696,6 +697,7 @@ export function SettingsView({
       )}
 
       {isAdmin && <NutritionV4CoveragePanel />}
+      {isAdmin && <NutritionV4ComparisonPanel />}
 
       {showStyleGuide && <StyleGuideModal onClose={() => setShowStyleGuide(false)} />}
 
