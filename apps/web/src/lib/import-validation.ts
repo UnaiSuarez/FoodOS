@@ -21,9 +21,52 @@ const isNum = (v: Json): v is number => typeof v === "number" && Number.isFinite
 const isStr = (v: Json): v is string => typeof v === "string";
 const isName = (v: Json): v is string => typeof v === "string" && v.trim().length > 0;
 
+// ── Inventario: campos que `pushState` envía a `inventory_items` (data-layer.ts) y que Supabase puede rechazar ──
+// Rangos de las columnas (esquema del remoto): quantity numeric(10,2) con CHECK >= 0; expiry_date date; price_estimate
+// numeric(8,2); kcal_per_100 numeric(7,2); protein/carbs/fat/fiber/salt/sugars numeric(6,2); unit_size numeric(8,2);
+// unit_size_unit solo 'g' | 'ml'. Si se importara un valor fuera de rango, la app diría «importado» y la sincronización
+// posterior fallaría. Los campos opcionales ausentes o nulos se toleran (exportaciones antiguas) y NO se inventa ningún valor.
+const absent = (v: Json) => v === undefined || v === null;
+/** Número finito, no negativo y que cabe en numeric(precisión, 2) tras redondear a 2 decimales (máximo = parte entera máxima + 0,99). */
+const fitsNumeric2 = (v: Json, maxInt: number): v is number => isNum(v) && v >= 0 && Math.round(v * 100) <= maxInt * 100 + 99;
+const optNumeric2 = (v: Json, maxInt: number) => absent(v) || fitsNumeric2(v, maxInt);
+
+/** Fecha de calendario real AAAA-MM-DD (rechaza 2026-02-30, 2026-13-01, «mañana»…). */
+export function isCalendarDate(v: Json): v is string {
+  if (typeof v !== "string") return false;
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(v);
+  if (!m) return false;
+  const [y, mo, d] = [Number(m[1]), Number(m[2]), Number(m[3])];
+  if (y < 1 || mo < 1 || mo > 12 || d < 1) return false;
+  const days = [31, (y % 4 === 0 && y % 100 !== 0) || y % 400 === 0 ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][mo - 1];
+  return d <= days;
+}
+
+const MACRO_KEYS_6 = ["protein", "carbs", "fat", "fiber", "salt", "sugars"] as const;
+
+/** Motivo (en español, para el aviso) por el que un registro de inventario no es válido; `null` si lo es. */
+export function inventoryRecordProblem(r: Json): string | null {
+  if (!isObj(r)) return "hay un registro que no es un objeto";
+  const label = isName(r.name) ? `«${r.name.trim().slice(0, 40)}»` : "un alimento sin nombre";
+  if (!isStr(r.id)) return `${label} no tiene identificador`;
+  if (!isName(r.name)) return "hay un alimento sin nombre";
+  if (!isStr(r.unit)) return `${label} no tiene unidad`;
+  if (!isStorage(r.storage)) return `${label}: ubicación válida requerida (${VALID_STORAGES.join(", ")})`;
+  if (!fitsNumeric2(r.qty, 99_999_999)) return `${label} tiene una cantidad no válida (debe ser un número entre 0 y 99.999.999,99)`;
+  if (!absent(r.expires) && r.expires !== "" && !isCalendarDate(r.expires)) return `${label} tiene una fecha de caducidad no válida (formato AAAA-MM-DD y fecha existente)`;
+  if (!optNumeric2(r.price, 999_999)) return `${label} tiene un precio no válido (debe ser un número entre 0 y 999.999,99)`;
+  if (!optNumeric2(r.kcal, 99_999)) return `${label} tiene unas kcal no válidas (número entre 0 y 99.999,99)`;
+  for (const k of MACRO_KEYS_6) if (!optNumeric2(r[k], 9_999)) return `${label} tiene un valor de ${k === "protein" ? "proteína" : k} no válido (número entre 0 y 9.999,99)`;
+  if (!optNumeric2(r.unitSize, 999_999)) return `${label} tiene un tamaño de unidad no válido (número entre 0 y 999.999,99)`;
+  if (!absent(r.unitSizeUnit) && r.unitSizeUnit !== "g" && r.unitSizeUnit !== "ml") return `${label} tiene una unidad de tamaño no válida (g o ml)`;
+  if (!absent(r.brand) && !isStr(r.brand)) return `${label} tiene una marca no válida`;
+  if (!absent(r.imageUrl) && !isStr(r.imageUrl)) return `${label} tiene una imagen no válida`;
+  if (!absent(r.allergenTags) && !(Array.isArray(r.allergenTags) && r.allergenTags.every(isStr))) return `${label} tiene alérgenos no válidos`;
+  return null;
+}
 /** Campos mínimos por registro, según los tipos de `@foodos/types` y lo que las vistas leen sin comprobar. */
 const RECORD_RULES: Record<string, (r: Obj) => boolean> = {
-  inventory: (r) => isStr(r.id) && isName(r.name) && isNum(r.qty) && isStr(r.unit) && isStorage(r.storage), // la búsqueda del inventario usa storage.toLowerCase()
+  inventory: (r) => inventoryRecordProblem(r) === null, // incluye storage (la búsqueda usa storage.toLowerCase()) y los rangos de las columnas de Supabase
   cart: (r) => isStr(r.id) && isName(r.name) && isNum(r.qty),
   foodLog: (r) => isStr(r.id) && isName(r.name) && isStr(r.date) && isNum(r.kcal),
   expenses: (r) => isStr(r.id) && isNum(r.amount),
@@ -84,15 +127,9 @@ export function validateImportedState(imported: Json, reference: Obj): ImportVal
   if (!Array.isArray(imported.inventory)) return { ok: false, reason: "Falta la lista de inventario: no parece un export de FoodOS." };
   // Un inventario con algún registro inválido invalida el archivo entero: el estado actual queda intacto.
   if (!compatible("inventory", imported.inventory, reference.inventory)) {
-    const badStorage = imported.inventory.some((r) => isObj(r) && !isStorage(r.storage));
-    return {
-      ok: false,
-      reason: badStorage
-        ? `Hay alimentos sin ubicación válida: cada uno debe estar en ${VALID_STORAGES.join(", ")}.`
-        : "El inventario del archivo tiene registros inválidos (cada alimento necesita id, nombre, cantidad, unidad y ubicación).",
-    };
+    const problem = imported.inventory.map(inventoryRecordProblem).find((p) => p !== null);
+    return { ok: false, reason: `Inventario no válido: ${problem ?? "hay registros inválidos"}.` };
   }
-
   const clean: Obj = {};
   const applied: string[] = [];
   const ignored: string[] = [];

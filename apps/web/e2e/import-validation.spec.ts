@@ -44,12 +44,14 @@ const ESTADO_PREVIO = {
   weeklyBudget: 55,
 };
 
-// Regresiones: un inventario inválido (sin nombre, sin ubicación o con una ubicación desconocida) deja el estado anterior INTACTO,
+// Regresiones: un inventario inválido (sin nombre, sin ubicación, ubicación desconocida, cantidad negativa, caducidad inexistente o precio en texto) deja el estado anterior INTACTO,
 // aunque el resto del archivo sea válido (weeklyBudget y mascotId lo serían).
 const CASOS_INVALIDOS: Array<{ nombre: string; registro: Record<string, unknown>; aviso: string }> = [
   { nombre: "sin nombre", registro: { id: "33333333-3333-4333-8333-333333333333", qty: 1, unit: "kg", storage: "Despensa" }, aviso: "no es un export válido" },
   { nombre: "sin ubicación (storage)", registro: { id: "33333333-3333-4333-8333-333333333333", name: "Arroz", qty: 1, unit: "kg" }, aviso: "ubicación válida" },
-  { nombre: "ubicación desconocida", registro: { id: "33333333-3333-4333-8333-333333333333", name: "Arroz", qty: 1, unit: "kg", storage: "Frigorífico" }, aviso: "ubicación válida" },
+  { nombre: "con cantidad negativa", registro: { id: "33333333-3333-4333-8333-333333333333", name: "Arroz", qty: -2, unit: "kg", storage: "Despensa" }, aviso: "cantidad no válida" },
+  { nombre: "con fecha de caducidad inválida", registro: { id: "33333333-3333-4333-8333-333333333333", name: "Arroz", qty: 1, unit: "kg", storage: "Despensa", expires: "2026-02-30" }, aviso: "caducidad no válida" },
+  { nombre: "con precio en texto", registro: { id: "33333333-3333-4333-8333-333333333333", name: "Arroz", qty: 1, unit: "kg", storage: "Despensa", price: "2,80" }, aviso: "precio no válido" },  { nombre: "ubicación desconocida", registro: { id: "33333333-3333-4333-8333-333333333333", name: "Arroz", qty: 1, unit: "kg", storage: "Frigorífico" }, aviso: "ubicación válida" },
 ];
 
 for (const caso of CASOS_INVALIDOS) {
@@ -85,4 +87,15 @@ test("una exportación válida (hecha con la propia app) se importa de vuelta si
   await expect(page.locator(".toast")).toContainText("Datos importados");
   await expect(page.locator(".toast")).not.toContainText("ignorado");
   expect(await inventoryNames(page)).toEqual(names);
+});
+
+test("un archivo ANTIGUO (formato plano, sin envoltorio y con los campos opcionales ausentes) se importa tal cual", async ({ page }) => {
+  await page.goto("/dashboard/settings", { waitUntil: "networkidle" });
+  const antiguo = { inventory: [{ id: "44444444-4444-4444-8444-444444444444", name: "Lentejas antiguas", qty: 2, unit: "kg", storage: "Despensa" }] };
+  await page.locator('input[type="file"]').setInputFiles({ name: "antiguo.json", mimeType: "application/json", buffer: Buffer.from(JSON.stringify(antiguo)) });
+  await expect(page.locator(".toast")).toContainText("Datos importados");
+  await expect(page.locator(".toast")).not.toContainText("ignorado");
+  await expect.poll(() => inventoryNames(page)).toContain("Lentejas antiguas");
+  await page.goto("/dashboard/inventory"); // la vista funciona con campos ausentes (sin caducidad, precio ni macros)
+  await expect(page.getByText("Lentejas antiguas").first()).toBeVisible();
 });

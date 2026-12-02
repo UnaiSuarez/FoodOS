@@ -57,6 +57,63 @@ describe("validateImportedState (E17-02)", () => {
     }
   });
 
+  const rechaza = (bad: Record<string, unknown>, aviso: RegExp) => {
+    const r = validateImportedState(valid({ inventory: [item(), bad] }), ref);
+    expect(r.ok).toBe(false);
+    if (!r.ok) expect(r.reason).toMatch(aviso);
+  };
+  const acepta = (over: Record<string, unknown>) => expect(validateImportedState(valid({ inventory: [item(over)] }), ref).ok).toBe(true);
+
+  it("cantidad: negativa, en texto, infinita o fuera del rango de numeric(10,2) → rechaza", () => {
+    for (const qty of [-1, -0.01, "3", null, 1e9, 100_000_000, 99_999_999.999, 1e308]) rechaza(item({ qty }), /cantidad no válida/);
+    expect(validateImportedState(valid({ inventory: [{ id: "a", name: "Arroz", unit: "kg", storage: "Despensa" }] }), ref).ok).toBe(false); // sin cantidad
+    for (const qty of [0, 0.5, 250, 99_999_999.99]) acepta({ qty });
+  });
+
+  it("caducidad: una fecha que no existe en el calendario o con otro formato → rechaza; vacía, nula o ausente se tolera", () => {
+    for (const expires of ["2026-02-30", "2026-13-01", "2026-00-10", "2027-02-29", "2026-1-5", "mañana", "01/10/2026", 20261001, true]) rechaza(item({ expires }), /caducidad no válida/);
+    for (const expires of ["2026-10-01", "2028-02-29", "", null]) acepta({ expires });
+    const sinExpires = item(); delete (sinExpires as Record<string, unknown>).expires;
+    expect(validateImportedState(valid({ inventory: [sinExpires] }), ref).ok).toBe(true);
+  });
+
+  it("precio: en texto, negativo o fuera de rango de numeric(8,2) → rechaza; nulo o ausente se tolera", () => {
+    for (const price of ["2,80", "3", -1, 1_000_000, 1e9, {}, []]) rechaza(item({ price }), /precio no válido/);
+    for (const price of [0, 2.8, 999_999.99, null]) acepta({ price });
+  });
+
+  it("kcal, proteína y demás nutrientes: tipo y rango (numeric(7,2) y numeric(6,2))", () => {
+    for (const kcal of ["350", -5, 100_000]) rechaza(item({ kcal }), /kcal no válidas/);
+    for (const protein of ["7", -1, 10_000]) rechaza(item({ protein }), /proteína no válido/);
+    for (const key of ["carbs", "fat", "fiber", "salt", "sugars"]) { rechaza(item({ [key]: "x" }), new RegExp(`${key} no válido`)); rechaza(item({ [key]: 10_000 }), new RegExp(`${key} no válido`)); acepta({ [key]: 12.5 }); }
+    for (const kcal of [0, 99_999.99, null]) acepta({ kcal });
+  });
+
+  it("tamaño de unidad, dimensión, marca, imagen y alérgenos", () => {
+    rechaza(item({ unitSize: "100" }), /tamaño de unidad no válido/);
+    rechaza(item({ unitSize: 1_000_000 }), /tamaño de unidad no válido/);
+    rechaza(item({ unitSizeUnit: "kg" }), /unidad de tamaño no válida/);
+    rechaza(item({ brand: 5 }), /marca no válida/);
+    rechaza(item({ imageUrl: 5 }), /imagen no válida/);
+    rechaza(item({ allergenTags: ["gluten", 3] }), /alérgenos no válidos/);
+    acepta({ unitSize: 500, unitSizeUnit: "g", brand: "Hacendado", imageUrl: "https://x/y.png", allergenTags: ["gluten"] });
+  });
+
+  it("un archivo ANTIGUO con los campos opcionales ausentes o nulos se importa tal cual, sin inventar valores", () => {
+    const minimo = { id: "viejo-1", name: "Lentejas", qty: 2, unit: "kg", storage: "Despensa" };
+    const conNulos = { ...minimo, expires: null, price: null, kcal: null, protein: null, carbs: null, fat: null, fiber: null, salt: null, sugars: null, unitSize: null, unitSizeUnit: null, brand: null, imageUrl: null, allergenTags: null };
+    for (const registro of [minimo, conNulos]) {
+      const r = validateImportedState({ inventory: [registro] }, ref);
+      expect(r.ok).toBe(true);
+      if (r.ok) { expect(r.clean.inventory).toEqual([registro]); expect(r.ignored).toEqual([]); }
+    }
+  });
+
+  it("el aviso nombra el alimento y el campo", () => {
+    const r = validateImportedState(valid({ inventory: [item({ name: "Arroz basmati", qty: -3 })] }), ref);
+    expect(!r.ok && r.reason).toContain("«Arroz basmati»");
+    expect(!r.ok && r.reason).toContain("cantidad no válida");
+  });
   it("storage: las tres ubicaciones admitidas se aceptan", () => {
     for (const storage of ["Nevera", "Congelador", "Despensa"]) expect(validateImportedState(valid({ inventory: [item({ storage })] }), ref).ok).toBe(true);
   });
