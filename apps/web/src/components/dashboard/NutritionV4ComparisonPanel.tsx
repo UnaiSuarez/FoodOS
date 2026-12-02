@@ -113,7 +113,7 @@ function Table({ caption, head, rows }: { caption: string; head: string[]; rows:
         <tbody>
           {rows.map((r, i) => (
             <tr key={i} style={{ borderTop: "1px solid var(--border)" }}>
-              {r.map((c, j) => <td key={j} style={{ textAlign: j === 0 ? "left" : "right", padding: "4px 6px", whiteSpace: "nowrap" }}>{c}</td>)}
+              {r.map((c, j) => <td key={j} style={{ textAlign: j === 0 ? "left" : "right", padding: "4px 6px", whiteSpace: j === 0 ? "normal" : "nowrap" }}>{c}</td>)}
             </tr>
           ))}
         </tbody>
