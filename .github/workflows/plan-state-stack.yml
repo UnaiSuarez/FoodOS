@@ -86,7 +86,7 @@ jobs:
         run: |
           echo "::notice title=C0 stack - entorno::$(cat "$RUNNER_TEMP/env-evidence.txt" | sed -z 's/\n/ | /g')"
           echo "::notice title=C0 stack - versiones::$(supabase --version) | node $(node --version) | supabase-js $(node -p "require('@supabase/supabase-js/package.json').version") | playwright $(node -p "require('@playwright/test/package.json').version")"
-          for f in stack-evidence/api.json stack-evidence/browser.json stack-evidence/comparison.json; do
+          for f in stack-evidence/api.json stack-evidence/browser.json stack-evidence/comparison.json stack-evidence/food-log-sync-*.json; do
             [ -f "$f" ] && echo "::notice title=C0 evidencia $(basename $f)::$(jq -c . "$f")"
           done
           exit 0

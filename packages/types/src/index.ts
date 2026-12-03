@@ -204,6 +204,14 @@ export type FoodLogSource = "recipe" | "inventory" | "manual";
 
 export type MealType = "breakfast" | "lunch" | "dinner" | "snack";
 
+/** Borrado de una entrada del diario pendiente de confirmar (ver food-log-deletions.ts). */
+export interface FoodLogDeletion {
+  /** Id de la fila de `food_log` (uuid en minúsculas). */
+  id: string;
+  /** Acción que la quitó: confirmar una no retira un borrado posterior de la misma entrada. */
+  opId: string;
+}
+
 /** Snapshot de un item de inventario en el momento de consumirlo: permite
     recrearlo si fue eliminado por completo (qty llegó a 0) y luego se
     borra/edita la entrada del diario que lo consumió. */
@@ -1142,6 +1150,12 @@ export interface FoodOSState {
   workoutLog: WorkoutSession[];
   /** Pasos registrados por dia (manual): { "2026-07-01": 6500 }. */
   stepsLog: Record<string, number>;
+  /** Borrados del diario PENDIENTES de que el servidor los confirme: entradas que
+   *  la persona ha QUITADO en este dispositivo. Es la ÚNICA razón por la que la
+   *  sincronización borra filas de `food_log`: que una fila no esté en `foodLog`
+   *  no significa que se haya borrado (la lectura carga como mucho 500). Cada uno
+   *  se retira al confirmarse. Solo con cuenta; viaja con la cola de salida. */
+  pendingFoodLogDeletions?: FoodLogDeletion[];
   /** Propuesta de ajuste adaptativo pendiente de decisión (null si no hay
       ninguna, o si la última ya fue aceptada/rechazada) — viene de
       nutrition_adjustment_proposals, se refresca en cada pull remoto. */

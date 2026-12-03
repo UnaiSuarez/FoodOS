@@ -38,14 +38,14 @@ Hipótesis de comparación (no son preferencias ni datos del usuario): objetivo 
 
 Con completitud desconocida o histórico de objetivos en carga/error, la revisión V4 **no se ejecuta**.
 
-## 4. Hallazgo fuera de alcance: la sincronización borra filas del diario que no cargó (V3.1, en `v1.0.0`)
+## 4. Hallazgo corregido en #158: borrado de filas fuera del límite en `v1.0.0`
 
-`pullState` lee el diario con `limit(500)`; `pushState` → `syncTable("food_log")` **borra del servidor las filas cuyo id no está en el estado local**. Una cuenta con más de 500 filas pierde las más antiguas en la primera sincronización completa.
+En `v1.0.0`, `pullState` leía el diario con `limit(500)` y `pushState` usaba `syncTable("food_log")` para borrar las filas ausentes del estado local. Una cuenta con más de 500 filas podía perder las más antiguas en la primera sincronización completa.
 
 - `data-layer` real contra un servidor en memoria: 520 filas → 500 tras un `pull` + `push` sin tocar el diario.
 - Stack desechable (Auth + PostgREST + Postgres 17), evidencia `V3` de `comparison.stack.ts`: 502 filas sintéticas sembradas → **500 solo con iniciar sesión**, sin editar nada; la tarjeta no escribió.
 
-**No se corrige en esta entrega** y conviene tratarlo aparte y antes: es pérdida de datos. No se ha consultado producción.
+Esta rama incorpora el arreglo de [#158](https://github.com/UnaiSuarez/FoodOS/pull/158). El diario remoto solo borra entradas eliminadas explícitamente. La lectura del estado local sigue limitada a 500 filas.
 
 Consecuencia para la comparación: no puede detectar filas ya borradas; por eso la regla 1 no se levanta aunque el servidor coincida.
 

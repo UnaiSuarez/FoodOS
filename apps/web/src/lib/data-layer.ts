@@ -4,6 +4,7 @@ import type {
   AdjustmentDecision,
   AdjustmentProposal,
   AdjustmentProposalEvidence,
+  FoodLogDeletion,
   FoodLogEntry,
   FoodOSState,
   GoalMode,
@@ -22,6 +23,7 @@ import * as outbox from "./outbox";
 import { getSupabase } from "./supabase";
 import { ensureUuid, mealTypeFromTime, todayPlus } from "./utils";
 import { sanitizeFoodLogProvenance } from "./food-log-provenance";
+import { deletionKey, pendingFoodLogDeletes, readConfirmedFoodLogDeletions, rememberConfirmedFoodLogDeletions, withoutDeletions } from "./food-log-deletions";
 import { inventoryProvenanceFromColumn, inventoryProvenanceToColumn } from "./inventory-provenance-persistence";
 import { parsePlanReadback, sanitizePlanDate, sanitizePlanOffset, type PlanReadback, type PlanReadbackAck } from "./plan-state";
 
@@ -344,6 +346,10 @@ class RemoteAdapter {
       sincronización. Recibe SIEMPRE la identidad con la que se pidió (userId,
       epoch): quien la consume debe descartarla si la sesión ya cambió. */
   onPlanReadback: ((info: { userId: string; epoch: number; readback: PlanReadback }) => PlanReadbackAck) | null = null;
+
+  /** El proveedor de estado se engancha aquí para retirar de su estado en memoria los borrados del diario que
+      el servidor acaba de confirmar. */
+  onFoodLogDeletionsConfirmed: ((info: { userId: string; deletions: FoodLogDeletion[] }) => void) | null = null;
 
   /** La UI se engancha aquí para avisar al usuario de que un guardado no
       llegó al servidor (queda solo en este dispositivo hasta reintentar). */
@@ -2495,10 +2501,13 @@ class RemoteAdapter {
     );
     checkAlive();
 
+    // El diario NO usa syncTable: `state.foodLog` es parcial (pullState carga como mucho 500 filas), así que
+    // una fila ausente no es un borrado. Solo se borra lo que el usuario quitó (state.pendingFoodLogDeletions),
+    // y cada borrado una sola vez: confirmado por el servidor, deja de estar pendiente.
     await this.trySyncTable(failures, "diario", () =>
-      this.syncTable(
-        "food_log",
-        state.foodLog,
+      this.syncFoodLog(
+        userId,
+        state,
         (entry) => ({
           id: ensureUuid(entry.id),
           user_id: userId,
@@ -2525,8 +2534,7 @@ class RemoteAdapter {
             // servidor como una entrada real. client_meta es JSONB: sin cambio de esquema.
             ...sanitizeFoodLogProvenance(entry),
           },
-        }),
-        { user_id: userId }
+        })
       )
     );
 
@@ -2550,7 +2558,45 @@ class RemoteAdapter {
     }
   }
 
+  /** Diario: upsert de las entradas presentes + borrado SOLO de lo que el usuario quitó y aún no se ha
+      confirmado. No lee los ids del servidor ni deduce nada de lo que falte. Cada lote se da por confirmado
+      en cuanto el servidor lo acepta (aunque falle un lote o una tabla posterior); si falla, lanza y el
+      borrado sigue pendiente en la cola de salida. En lotes para no alargar la URL del filtro `in`. */
+  private async syncFoodLog(
+    userId: string,
+    state: FoodOSState,
+    toRow: (item: FoodLogEntry) => Record<string, unknown> & { id: string },
+  ): Promise<void> {
+    const client = this.client!;
+    const items = state.foodLog;
+    const rows = items.map(toRow);
+    items.forEach((item, index) => {
+      item.id = rows[index].id;
+    });
+    if (rows.length) {
+      const { error } = await client.from("food_log").upsert(rows, { onConflict: "id" });
+      if (error) throw error;
+    }
+    const deletes = pendingFoodLogDeletes(state, readConfirmedFoodLogDeletions(userId));
+    for (let i = 0; i < deletes.length; i += 100) {
+      const batch = deletes.slice(i, i + 100);
+      const { error } = await client.from("food_log").delete().eq("user_id", userId).in("id", batch.map((d) => d.id));
+      if (error) throw error;
+      this.confirmFoodLogDeletions(userId, batch);
+    }
+  }
+
+  /** El servidor aceptó estos borrados: se recuerdan (ningún envío posterior los repite) y se retiran de la
+      cola de salida y del estado en memoria. Solo esas operaciones: lo anotado después sigue pendiente. */
+  private confirmFoodLogDeletions(userId: string, deletions: FoodLogDeletion[]): void {
+    rememberConfirmedFoodLogDeletions(userId, deletions);
+    const keys = new Set(deletions.map(deletionKey));
+    outbox.amendEnvelopeState(userId, (stored) => withoutDeletions(stored, keys));
+    this.onFoodLogDeletionsConfirmed?.({ userId, deletions });
+  }
+
   // Upsert de filas actuales + delete de las que desaparecieron del estado.
+  // OJO: solo es correcto si `items` contiene TODAS las filas del servidor (ver syncFoodLog para el diario).
   private async syncTable<T extends { id: string }>(
     table: string,
     items: T[],
