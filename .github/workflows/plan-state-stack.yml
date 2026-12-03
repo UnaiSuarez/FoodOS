@@ -6,6 +6,8 @@
 name: Plan-state stack
 
 on:
+  push:
+    branches: [ci/v4-utility-probe]
   pull_request:
     paths:
       - "supabase/migrations/**"
