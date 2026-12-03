@@ -12,13 +12,13 @@ npx vitest run src/lib/nutrition-v4-utility.test.ts -u   # la regenera
 
 El motor llega a propuesta en cuanto hay peso, objetivos y cobertura. Lo que la comparación puede **concluir** es casi siempre «provisional»: solo el diario con alimentos manuales con estado en el nombre **y pesados** pasa la puerta.
 
-| Diario (28 días) | Días que cuentan | Cota inferior | Motor | Puerta experimental |
-|---|---|---|---|---|
-| A1 bien documentado, pesado | 28 | 28 | propone −100 | pasa |
-| A2 lo mismo sin pesar | 0 | 0 | propone −100 | veta |
-| A3 productos escaneados, pesados | 0 | 0 | propone −100 | veta |
-| B mixto (recetas, IA, platos rápidos) | 12 | 0 | propone −100 | veta |
-| C antiguo e incompleto | 0 | 0 | falta evidencia (pesajes, objetivos, cobertura) | veta |
+| Diario (28 días) | Días que cuentan | Motor | Puerta experimental |
+|---|---|---|---|
+| A1 bien documentado, pesado | 28 | propone −100 | pasa |
+| A2 lo mismo sin pesar | 0 | propone −100 | veta |
+| A3 productos escaneados, pesados | 0 | propone −100 | veta |
+| B mixto (recetas, IA, platos rápidos) | 12 | propone −100 | veta |
+| C antiguo e incompleto | 0 | falta evidencia (pesajes, objetivos, cobertura) | veta |
 
 «Cuenta» = día con kcal fiables y no provisional.
 
@@ -40,19 +40,18 @@ Otros puntos de pérdida:
 - **Catálogo local:** `localCatalogStatusFromValue` es `legacy_unlabeled` por decisión (sin fuente por ficha).
 - **Entradas antiguas:** no hay nada que recuperar.
 
-## La puerta subestima
+## Recuento exacto
 
-La «cota inferior» (D6c) es `días fiables − días provisionales`. Un día con receta o plato rápido **no es fiable y además es provisional**, así que se resta dos veces. Con 4 platos rápidos en un diario por lo demás perfecto cuentan 24 días (el mínimo), la cota dice 20 y la puerta veta. En el diario B, aun suponiendo arregladas recetas y platos rápidos, cuentan 24 y la cota dice 20.
+El [PR #160](https://github.com/UnaiSuarez/FoodOS/pull/160) incorporó el recuento exacto de días con kcal fiables y no provisionales. Con cuatro días que incluyen un plato rápido en un diario por lo demás fiable, cuentan **24 de 28** y la puerta pasa. Con cinco, cuentan **23 de 28** y bloquea. El diario mixto B sigue en 12 de 28 con las vías actuales. En la simulación, llega a 24 de 28 si se conserva la procedencia de las recetas y los platos compuestos, se confirma la ración y se declara la procedencia de los platos rápidos.
 
 ## Recomendación (qué mejorar primero)
 
-1. **Contar exacto antes de juzgar nada.** Que el informe de integridad exponga los días que son a la vez fiables y no provisionales, y la puerta use ese número. No cambia el umbral ni pide datos nuevos; sin esto, las mejoras siguientes quedan ocultas.
-2. **Ofrecer «he pesado» en «Registrar comida».** Reutiliza el mecanismo existente. En A2, de 0 a 28 días *si la persona pesa*; la mejora ofrece declararlo, no lo supone.
-3. **Que receta y plato compuesto conserven la procedencia de su total** cuando todos los ingredientes la tienen y no hay corrección manual, junto con una forma de confirmar la ración. En B, de 12 a 20 días. Heredar sin confirmar la ración no sube ningún día.
-4. **Procedencia declarada al crear un plato rápido.** En B, de 20 a 24.
-5. **Preguntar crudo/cocido al escanear.** En A3, de 0 a 28.
+1. **Ofrecer «he pesado» en «Registrar comida».** Reutiliza el mecanismo existente. En A2, de 0 a 28 días si la persona pesa y lo declara.
+2. **Conservar la procedencia del total en recetas y platos compuestos** cuando todos los ingredientes la tienen y no hay corrección manual, y permitir confirmar la ración. En B, de 12 a 20 días. Heredar sin confirmar la ración no sube ningún día.
+3. **Declarar la procedencia al crear un plato rápido.** En B, de 20 a 24 días al añadirlo a la mejora anterior.
+4. **Preguntar crudo o cocido al escanear.** En A3, de 0 a 28 días.
 
-El orden entre 2, 3 y 5 depende de cómo registre cada persona, y esto no lo mide: son diarios inventados. Antes de decidir conviene contar, en la comparación de una cuenta real propia, qué causa predomina.
+La prioridad entre las mejoras depende de cómo registre cada persona. Estos diarios ficticios muestran el efecto de cada cambio en los escenarios probados.
 
 ## Límites
 

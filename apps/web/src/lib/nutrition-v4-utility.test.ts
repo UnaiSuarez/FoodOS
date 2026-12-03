@@ -183,7 +183,7 @@ function dayVerdict(entries: FoodLogEntry[], date: string): DayVerdict {
 
 interface Outcome {
   comparison: NutritionComparison;
-  reliable: number; provisional: number; legacy: number; unlogged: number; lowerBound: number; strict: number;
+  reliable: number; provisional: number; legacy: number; unlogged: number; validDays: number;
   plausible: number; withGoal: number; logged: number;
   verdicts: Record<DayVerdict, number>;
 }
@@ -195,8 +195,11 @@ function evaluate(state: FoodOSState): Outcome {
   if (intake.status !== "evaluated") throw new Error("intake");
   const verdicts: Record<DayVerdict, number> = { cuenta: 0, sin_registro: 0, kcal_sin_procedencia: 0, kcal_no_fiables: 0, cantidad_provisional: 0 };
   for (const d of dates) verdicts[dayVerdict(state.foodLog, d)]++;
+  const validDays = comparison.integrityGate?.reliableNonProvisionalDays;
+  if (validDays == null) throw new Error("Falta el recuento de integridad");
+  expect(validDays).toBe(verdicts.cuenta);
   return {
-    comparison, ...base, lowerBound: comparison.integrityGate!.lowerBoundReliableNonProvisionalDays!, strict: verdicts.cuenta,
+    comparison, ...base, validDays,
     plausible: intake.plausibleDays, withGoal: intake.recordsWithTargetCount, logged: intake.loggedDays, verdicts,
   };
 }
@@ -214,9 +217,12 @@ const mainCauses = (o: Outcome) => (Object.keys(VERDICT_LABEL) as DayVerdict[])
 
 const blockers = (o: Outcome): string => {
   const c = o.comparison;
+  const gate = c.integrityGate!;
   const out: string[] = [];
-  if (c.coordinator!.status !== "adjustment_proposal") out.push(...c.presentation.details.filter((d) => !d.startsWith("Calidad del registro") && !d.startsWith("Como mínimo")));
-  if (c.integrityGate!.status !== "passed") out.push(`Calidad (puerta experimental): cota inferior ${o.lowerBound}, cuentan ${o.strict} de ${DAYS}; pide ${NEEDED}. Causas por día: ${mainCauses(o)}.`);
+  if (c.coordinator!.status !== "adjustment_proposal") {
+    out.push(...c.presentation.details.filter((d) => !d.startsWith("Calidad del registro") && !gate.reasons.includes(d)));
+  }
+  if (gate.status !== "passed") out.push(`Calidad (puerta experimental): cuentan ${o.validDays} de ${DAYS} días. Pide ${NEEDED}. Causas por día: ${mainCauses(o)}.`);
   return out.length ? out.join(" ") : "Nada: llega a propuesta y la puerta experimental no la veta.";
 };
 
@@ -280,19 +286,18 @@ describe("utilidad de la comparación con diarios variados (datos ficticios)", (
     expect(r.A1.comparison.coordinator!.status).toBe("adjustment_proposal");
     expect(r.A1.comparison.integrityGate!.status).toBe("passed");
     expect(r.A2.comparison.coordinator!.status).toBe("adjustment_proposal"); // el motor no mira la procedencia
-    expect(r.A2).toMatchObject({ reliable: DAYS, provisional: DAYS, lowerBound: 0 });
-    expect(r.A3).toMatchObject({ reliable: 0, lowerBound: 0 });
+    expect(r.A2).toMatchObject({ reliable: DAYS, provisional: DAYS, validDays: 0 });
+    expect(r.A3).toMatchObject({ reliable: 0, validDays: 0 });
     expect(r.B.comparison.integrityGate!.status).toBe("blocked");
     expect(r.B.verdicts.kcal_sin_procedencia).toBe(12); // 3 días por semana con receta o plato rápido
     expect(r.C.comparison.coordinator!.status).toBe("insufficient_evidence");
     expect(r.C.comparison.proposal).toBeNull();
   });
 
-  it("la cota inferior resta dos veces un día que no es fiable y además es provisional", () => {
-    // 4 días de 28 con un plato rápido: 24 días cuentan, pero la cota dice 20 y la puerta veta.
+  it("la puerta experimental deja pasar 24 días válidos aunque los otros cuatro sean no fiables y provisionales", () => {
     const o = evaluate(buildState({ meals: (i) => (i < 4 ? [["inventario_pesado", 0.9], ["plato_rapido", 0.1]] : [["inventario_pesado", 1]]) }));
-    expect(o).toMatchObject({ reliable: 24, provisional: 4, strict: 24, lowerBound: 20 });
-    expect(o.comparison.integrityGate!.status).toBe("blocked");
+    expect(o).toMatchObject({ reliable: 24, provisional: 4, validDays: 24 });
+    expect(o.comparison.integrityGate!.status).toBe("passed");
   });
 
   it("una sola comida de receta o plato rápido excluye el día entero, pese a su tamaño", () => {
@@ -329,12 +334,12 @@ describe("utilidad de la comparación con diarios variados (datos ficticios)", (
 
     const recipeDays = [0, 1, 2, 4, 5, 8, 12].map((k) => {
       const o = evaluate(buildState({ meals: (i) => (i < k ? [["inventario_pesado", 0.9], ["plato_rapido", 0.1]] : three("inventario_pesado", "inventario_pesado", "inventario_pesado")) }));
-      return [k, o.lowerBound, o.strict, o.comparison.integrityGate!.status, engineText(o.comparison)];
+      return [k, o.validDays, o.comparison.integrityGate!.status, engineText(o.comparison)];
     });
 
     const counterfactual = FIXES.map(({ name, fixes }) => [name, ...["A2", "A3", "B", "C"].map((key) => {
       const o = evaluate(applyFixes(buildState(DIARIES.find((d) => d.key === key)!.plan), fixes));
-      return `${o.strict} / ${o.lowerBound} (${o.comparison.integrityGate!.status === "passed" ? "pasa" : "veta"})`;
+      return `${o.validDays} de ${DAYS} (${o.comparison.integrityGate!.status === "passed" ? "pasa" : "veta"})`;
     })]);
 
     const markdown = [
@@ -350,10 +355,10 @@ describe("utilidad de la comparación con diarios variados (datos ficticios)", (
       "",
       "## Días fiables y provisionales",
       "",
-      "«Fiables» y «provisionales» son los recuentos del informe; un día puede estar en ambos. «Cota inferior» es lo que usa la puerta; «cuentan» es el recuento día a día de los que son fiables y no provisionales.",
+      "«Fiables» y «provisionales» son recuentos del informe. «Cuentan» es el recuento exacto de días con kcal fiables y no provisionales que usa la puerta experimental.",
       "",
-      table(["Diario", "Con registro", "Plausibles", "Con objetivo", "Fiables (kcal)", "Provisionales", "Solo sin etiquetar", "Sin registro", "Cota inferior", "Cuentan"],
-        outcomes.map(({ key, o }) => [key, o.logged, o.plausible, o.withGoal, o.reliable, o.provisional, o.legacy, o.unlogged, o.lowerBound, o.strict])),
+      table(["Diario", "Con registro", "Plausibles", "Con objetivo", "Fiables (kcal)", "Provisionales", "Solo sin etiquetar", "Sin registro", "Cuentan"],
+        outcomes.map(({ key, o }) => [key, o.logged, o.plausible, o.withGoal, o.reliable, o.provisional, o.legacy, o.unlogged, o.validDays])),
       "",
       "## Por qué no cuenta cada día",
       "",
@@ -370,11 +375,11 @@ describe("utilidad de la comparación con diarios variados (datos ficticios)", (
       "",
       "## Cuántos días con un plato rápido (10 % de las kcal) aguanta un diario perfecto",
       "",
-      table(["Días con plato rápido", "Cota inferior", "Cuentan", "Puerta", "Motor v4"], recipeDays),
+      table(["Días con plato rápido", "Cuentan", "Puerta", "Motor v4"], recipeDays),
       "",
       "## Contrafácticos: días que contarían con cada mejora",
       "",
-      "Cada celda: días que cuentan / cota inferior (puerta experimental). Se alteran las entradas dentro de la prueba para medir el efecto; **ninguna mejora está implementada** y todas suponen que el dato añadido es cierto.",
+      "Cada celda muestra cuántos días cuentan y el resultado de la puerta experimental. Las mejoras de captura se simulan sobre estos diarios y suponen que el dato añadido es cierto.",
       "",
       table(["Mejora supuesta", "A2", "A3", "B", "C"], counterfactual),
       "",
