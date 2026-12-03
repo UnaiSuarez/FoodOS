@@ -406,10 +406,12 @@ function DashboardInner() {
   function exportData() {
     // E17-03: envuelto con versión y fecha — sin esto, una futura migración
     // de esquema no tenía forma de saber si un archivo importado es viejo.
+    // La lista de borrados pendientes es contabilidad de sincronización de este dispositivo, no datos del usuario.
+    const { pendingFoodLogDeletions: _pendingDeletes, ...exportable } = state;
     const payload = {
       exportVersion: EXPORT_FORMAT_VERSION,
       exportedAt: new Date().toISOString(),
-      state,
+      state: exportable,
     };
     const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
     const link = document.createElement("a");

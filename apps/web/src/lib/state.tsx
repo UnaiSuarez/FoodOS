@@ -21,6 +21,7 @@ import { DEMO_RECIPES } from "./recipes";
 import { getMascot } from "./mascots";
 import { applyEngineVersionTransition, calcDailyTargets, classifyDayAdherence, getAdherenceStreakFromStatuses, isGymDay, monthlyAmountOf, NUTRITION_ENGINE_VERSION, sanitizeNutritionGoalsLedger, weeklyCycle } from "./nutrition";
 import { findExactFood } from "./food-db";
+import { deletionKey, trackFoodLogDeletions, withoutDeletions } from "./food-log-deletions";
 import { hasAtMostTwoDecimals } from "./pg-numeric";
 import { handlePlanReadback, newPlanReconcileBudget, planOutcomeAck, sanitizeProfilePlanFields, type PlanReconcileBudget } from "./plan-state";
 import { addDaysToDateKey, convertQty, dateFromKey, dateOffset, daysUntil, eur, massUnitFromGrams, mealTypeFromTime, namesMatch, seededJitter, todayMinus, todayPlus, toGrams, uid } from "./utils";
@@ -1587,6 +1588,8 @@ export function FoodOSProvider({ children }: { children: ReactNode }) {
   //     entró al pipeline normal de persistencia.
   const mutate = useCallback((fn: (draft: FoodOSState) => void | false): boolean => {
     if (mutationsBlocked()) return false; // ni fn(draft), ni setState, ni outbox/localStorage, ni schedulePush
+    // Fuera del actualizador: React puede invocarlo dos veces y ambas deben anotar la misma operación.
+    const opId = crypto.randomUUID();
     setState((current) => {
       const draft = structuredClone(current);
       if (fn(draft) === false) return current; // sin cambios: ni outbox ni push
@@ -1619,6 +1622,8 @@ export function FoodOSProvider({ children }: { children: ReactNode }) {
         return draft;
       }
 
+      // El diario remoto solo pierde filas que una acción del usuario haya quitado (ver food-log-deletions.ts).
+      trackFoodLogDeletions(current, draft, opId);
       const epoch = remote.sessionEpoch;
       const written = outbox.recordMutation(userId, draft, outbox.getTabClientId());
       if (!written.ok) {
@@ -1643,6 +1648,17 @@ export function FoodOSProvider({ children }: { children: ReactNode }) {
     });
     return true;
   }, [showToast]);
+
+  // Un borrado del diario confirmado por el servidor deja de estar pendiente también en memoria. No es una
+  // acción del usuario: no pasa por mutate() ni programa ningún envío.
+  useEffect(() => {
+    remote.onFoodLogDeletionsConfirmed = ({ userId, deletions }) => {
+      if (remote.user?.id !== userId) return;
+      const keys = new Set(deletions.map(deletionKey));
+      setState((current) => withoutDeletions(current, keys));
+    };
+    return () => { remote.onFoodLogDeletionsConfirmed = null; };
+  }, []);
 
   // C0: lectura autoritativa del estado de plan tras cada sincronización. La identidad (userId, epoch) con
   // la que se pidió viaja con la lectura; handlePlanReadback la descarta si la sesión ya cambió y actúa
@@ -1894,8 +1910,10 @@ export function FoodOSProvider({ children }: { children: ReactNode }) {
       date: todayMinus(13 - i),
       kg: Math.round((78.4 - i * 0.12 + (weightJitter() - 0.5) * 0.3) * 10) / 10,
     }));
-    saveLocalState(demo);
     const userId = remote.user?.id ?? null;
+    // «Cargar datos demo» sustituye el diario: quita las entradas que este dispositivo tenía (no las no cargadas).
+    if (userId) trackFoodLogDeletions(planStateRef.current, demo, crypto.randomUUID());
+    saveLocalState(demo);
     if (userId) {
       const written = outbox.recordMutation(userId, demo, outbox.getTabClientId());
       if (written.ok && written.envelope.pending) {
