@@ -38,6 +38,8 @@ Hipótesis de comparación (no son preferencias ni datos del usuario): objetivo 
 
 Con completitud desconocida o histórico de objetivos en carga/error, la revisión V4 **no se ejecuta**.
 
+**Cuándo vuelve a leer:** cuando cambian las entradas de la ventana (cuáles, no cuántas: sustituir una por otra cuenta), cuando el servidor confirma un borrado pendiente, tras una hidratación y con «Volver a leer». Mientras la lectura está en curso o el servidor aún no tiene el cambio, la completitud es desconocida.
+
 ## 4. Hallazgo corregido en #158: borrado de filas fuera del límite en `v1.0.0`
 
 En `v1.0.0`, `pullState` leía el diario con `limit(500)` y `pushState` usaba `syncTable("food_log")` para borrar las filas ausentes del estado local. Una cuenta con más de 500 filas podía perder las más antiguas en la primera sincronización completa.
@@ -81,4 +83,5 @@ Los elementos flotantes de la app se ocultan solo para la captura.
 - Peso y sesiones no tienen procedencia: no se distinguen pesajes sintéticos.
 - La referencia es «hoy» (o la fecha simulada), con el día en curso dentro de la ventana (D17 pendiente).
 - No probado contra Supabase alojado ni con datos reales.
-- La tarjeta no se refresca sola si cambia el histórico de objetivos en el servidor: «Volver a leer».
+- La tarjeta no se refresca sola si cambia el histórico de objetivos en el servidor, ni si otro dispositivo cambia el diario sin que esta sesión se entere: «Volver a leer».
+- Utilidad con diarios variados: [nutrition-v4-utility](nutrition-v4-utility/README.md).

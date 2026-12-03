@@ -14,6 +14,7 @@ import { FoodOSProvider, useFoodOS } from "@/lib/state";
 import { remote } from "@/lib/data-layer";
 import * as outbox from "@/lib/outbox";
 import { diary, ledger, profile, weights } from "@/lib/nutrition-v4-comparison.fixtures";
+import { buildExternalLogEntry } from "@/lib/food-log-entries";
 import { NutritionV4ComparisonPanel } from "./NutritionV4ComparisonPanel";
 
 (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -66,6 +67,8 @@ function makeClient(accounts: Record<string, Account>, initialUser: string) {
   const reads: string[] = [];
   const holds = new Map<string, Promise<void>>();
   let current = initialUser;
+  // Escrituras del diario: el modelo las aplica (upsert/delete) para que la relectura vea el resultado.
+  const diaryServer: { hold: Promise<void> | null; failDeletes: boolean } = { hold: null, failDeletes: false };
 
   function builder(table: string) {
     let op = "select";
@@ -74,22 +77,35 @@ function makeClient(accounts: Record<string, Account>, initialUser: string) {
     let range: [number, number] | null = null;
     let limit: number | null = null;
     let user = current;
+    let payload: Row[] = [];
+    let ids: string[] = [];
     const filters: Array<(r: Row) => boolean> = [];
     const write = (kind: string) => { op = kind; writes.push(`${table}:${kind}`); return b; };
     const b: Record<string, unknown> = {
-      upsert: () => write("upsert"), update: () => write("update"), insert: () => write("insert"), delete: () => write("delete"),
+      upsert: (p: Row | Row[]) => { payload = Array.isArray(p) ? p : [p]; return (write("upsert") as unknown); }, update: () => write("update"), insert: () => write("insert"), delete: () => write("delete"),
       select: (_c?: string, o?: { count?: string }) => { counted = o?.count === "exact"; return b; },
       eq: (c: string, v: unknown) => { if (c === "user_id") user = String(v); return b; },
       gte: (c: string, v: string) => { filters.push((r) => String(r[c]) >= v); return b; },
       lte: (c: string, v: string) => { filters.push((r) => String(r[c]) <= v); return b; },
-      order: () => b, in: () => b,
+      order: () => b, in: (_c: string, v: string[]) => { ids = v; return b; },
       limit: (n: number) => { limit = n; return b; },
       range: (from: number, to: number) => { range = [from, to]; return b; },
       maybeSingle: () => { single = true; return b; },
       single: () => { single = true; return b; },
       then: (resolve: (v: unknown) => unknown, reject?: (e: unknown) => unknown) => {
         const run = async () => {
-          if (op !== "select") return { data: null, error: null };
+          if (op !== "select") {
+            if (table === "food_log" && accounts[user]) {
+              await diaryServer.hold;
+              const rows = accounts[user].tables.food_log;
+              if (op === "upsert") for (const r of payload) { const k = rows.findIndex((x) => x.id === r.id); if (k >= 0) rows[k] = { ...rows[k], ...r }; else rows.push(r); }
+              if (op === "delete") {
+                if (diaryServer.failDeletes) return { data: null, error: { message: "fallo ficticio" } };
+                accounts[user].tables.food_log = rows.filter((x) => !ids.includes(String(x.id)));
+              }
+            }
+            return { data: null, error: null };
+          }
           reads.push(`${table}:${user}${counted ? ":count" : ""}`);
           if (table === "user_profiles") { await holds.get(user); return { data: accounts[user] ? profileRow(accounts[user].profile) : null, error: null }; }
           if (table === "almacenes") return { data: [{ id: "a1", name: "Nevera", type: "fridge" }, { id: "a2", name: "Congelador", type: "freezer" }, { id: "a3", name: "Despensa", type: "pantry" }], error: null };
@@ -107,7 +123,7 @@ function makeClient(accounts: Record<string, Account>, initialUser: string) {
   }
 
   const client = {
-    writes, reads, holds,
+    writes, reads, holds, diaryServer,
     from: (t: string) => builder(t),
     async rpc(name: string, args: { p_goal_date: string | null }) {
       if (name !== "fn_plan_state_read") writes.push(`rpc:${name}`);
@@ -264,6 +280,81 @@ describe("NutritionV4ComparisonPanel — solo lectura", () => {
     expect(r.bKcal).not.toBe(r.aKcal);
     expect(r.reads).toContain(`food_log:${B}:count`);
     expect(r.text).toContain("V4 no decide: falta evidencia.");
+  });
+});
+
+describe("NutritionV4ComparisonPanel — vuelve a verificar la ventana al cambiar el diario", () => {
+  const windowReads = (client: { reads: string[] }) => client.reads.filter((r) => r === `food_log:${A}:count`).length;
+  const completeness = () => container.querySelector('[data-testid="v4-completeness"]')?.textContent ?? "";
+
+  /** Sustituye una entrada de la ventana por otra: mismo recuento, identificadores distintos. Sin «Volver a leer». */
+  async function replaceOne() {
+    const before = holder.current!.state.foodLog;
+    const victim = before.find((e) => e.date === REF)!;
+    await act(async () => {
+      holder.current!.mutate((d) => {
+        d.foodLog = d.foodLog.filter((e) => e.id !== victim.id);
+        d.foodLog.push(buildExternalLogEntry({ id: "00000000-0000-4000-9000-000000000001", date: REF, time: "14:00", name: "Sustituta ficticia", macros: { kcal: victim.kcal, protein: 30, carbs: 60, fat: 15 }, mealType: "lunch" }));
+      });
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(holder.current!.state.foodLog).toHaveLength(before.length);
+    return victim.id;
+  }
+
+  async function openAccredited() {
+    const client = await mount();
+    await click("Calcular comparación");
+    await settle();
+    expect(completeness()).toContain("Completitud del diario: acreditada");
+    return client;
+  }
+
+  it("mientras el servidor no tiene la sustitución es desconocida; al sincronizarse vuelve a leer y la acredita", async () => {
+    const client = await openAccredited();
+    const reads = windowReads(client);
+    let release!: () => void;
+    client.diaryServer.hold = new Promise<void>((r) => { release = r; });
+    const removed = await replaceOne();
+    await settle(5_000);
+    expect(windowReads(client)).toBeGreaterThan(reads);
+    expect(completeness()).toContain("Completitud del diario: desconocida");
+    const during = windowReads(client);
+    client.diaryServer.hold = null;
+    await act(async () => { release(); await vi.advanceTimersByTimeAsync(0); });
+    await settle();
+    expect(windowReads(client)).toBeGreaterThan(during);
+    expect(completeness()).toContain("Completitud del diario: acreditada");
+    expect(completeness()).toContain("28 filas");
+    expect(holder.current!.state.foodLog.some((e) => e.id === removed)).toBe(false);
+  });
+
+  it("si el servidor no aplica el borrado de la sustituida, relee pero sigue desconocida", async () => {
+    const client = await openAccredited();
+    const reads = windowReads(client);
+    client.diaryServer.failDeletes = true;
+    await replaceOne();
+    await settle();
+    expect(windowReads(client)).toBeGreaterThan(reads);
+    expect(completeness()).toContain("Completitud del diario: desconocida");
+    expect(completeness()).toMatch(/1 de \d+ filas del servidor en la ventana no están en el diario cargado/);
+  });
+
+  it("releer por un cambio del diario no añade escrituras propias de la tarjeta", async () => {
+    async function run(openCard: boolean) {
+      const client = await mount();
+      if (openCard) { await click("Calcular comparación"); await settle(); }
+      const from = client.writes.length;
+      await replaceOne();
+      await settle();
+      const out = client.writes.slice(from).sort();
+      act(() => { root!.unmount(); }); root = null; resetRemote();
+      return out;
+    }
+    const control = await run(false);
+    const withCard = await run(true);
+    expect(control).toContain("food_log:delete");
+    expect(withCard).toEqual(control);
   });
 });
 

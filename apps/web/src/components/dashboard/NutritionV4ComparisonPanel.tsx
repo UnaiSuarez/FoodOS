@@ -5,7 +5,7 @@
 // las dos lecturas y se pinta el resultado. No hay botón de aplicar y no se
 // llama a `mutate`, a la cola de salida ni a ningún escritor.
 
-import { useMemo, useState, type ReactNode } from "react";
+import { useMemo, useRef, useState, type ReactNode } from "react";
 import { getToday, useFoodOS } from "@/lib/state";
 import { hasSupabaseConfig } from "@/lib/supabase";
 import { useNutritionGoalsRangeState } from "@/lib/nutrition-history";
@@ -65,15 +65,32 @@ export function NutritionV4ComparisonPanel() {
   );
 }
 
+/** Número que cambia con cada cambio de `signature` y nunca se repite: volver a un conjunto anterior (p. ej.
+    al deshacer) tiene que provocar otra lectura, no reutilizar la que se hizo entonces. */
+function useRevision(signature: string): number {
+  const counter = useRef(0);
+  return useMemo(() => ++counter.current, [signature]);
+}
+
 function ComparisonReader({ scopeKey, withAccount }: { scopeKey: string; withAccount: boolean }) {
   const { state, hydrationScope } = useFoodOS();
   const today = getToday(state);
   const referenceDateKey = isValidCalendarDateKey(today) ? today : todayPlus(0);
   const intakeWindow = windowEndingOn(referenceDateKey, INTAKE_WINDOW_DAYS);
-  const windowEntries = state.foodLog.filter((e) => e.date >= intakeWindow.startDateKey && e.date <= intakeWindow.endDateKey).length;
+  // QUÉ entradas hay, no cuántas: sustituir una por otra deja el mismo recuento y otra ventana que verificar.
+  const windowIds = state.foodLog
+    .filter((e) => e.date >= intakeWindow.startDateKey && e.date <= intakeWindow.endDateKey)
+    .map((e) => e.id)
+    .sort()
+    .join(",");
+  // Los borrados pendientes entran porque una lectura hecha antes de que el servidor aplique uno queda superada
+  // cuando lo confirma (la anotación se retira) sin que el diario local vuelva a moverse. No basta el estado
+  // de sincronización: puede seguir «sincronizando» por otras tablas con el diario ya confirmado.
+  const pendingDeletes = (state.pendingFoodLogDeletions ?? []).map((d) => `${d.id}#${d.opId}`).join(",");
+  const revision = useRevision(`${hydrationScope?.generation ?? 0}|${windowIds}|${pendingDeletes}`);
 
   const goals = useNutritionGoalsRangeState(scopeKey, referenceDateKey, WEIGHT_WINDOW_DAYS);
-  const read = useFoodLogWindowRead(withAccount, scopeKey, intakeWindow, `${hydrationScope?.generation ?? 0}|${windowEntries}`);
+  const read = useFoodLogWindowRead(withAccount, scopeKey, intakeWindow, String(revision));
 
   const result = useMemo(() => {
     const goalsHistory: GoalsHistoryRead = goals.status === "ready"
