@@ -5,7 +5,7 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, ci/v4-count-red]
   pull_request:
 
 jobs:
