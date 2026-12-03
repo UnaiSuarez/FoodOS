@@ -22,7 +22,7 @@ El cálculo de V3.1 reutiliza `calcDailyTargets`, `resolveHistoricalGoal` y `get
 |---|---|
 | `coordinator` | Resultado de la revisión adaptativa V4, sin tocar. Solo se ejecuta con la entrada acreditada |
 | `integrityReport` | Informe por nutriente (fiable, provisional, sin etiquetar, sin registro) |
-| `integrityGate` | Puerta **experimental** `integration-policy-v1`, sin calibrar: cota inferior `max(0, días fiables en kcal − provisionales)` ≥ 0,85 de la ventana; fiabilidad diaria 0,8; provisional 0,25. Solo veta o anota |
+| `integrityGate` | Puerta **experimental** `integration-policy-v1`, sin calibrar: días fiables en kcal **y** no provisionales en la misma fecha (`daysWithReliableNonProvisionalData`, contados por el kernel) ≥ 0,85 de los 28 de la ventana; fiabilidad diaria 0,8; provisional 0,25. Solo veta o anota. Sustituye a la cota `fiables − provisionales` (D6c), que restaba dos veces los días no fiables y provisionales |
 | Cobertura del registro | Días con comidas plausibles (otra medida, del motor; su 0,85 es la heurística heredada de V3.1) |
 | `presentation` | Texto derivado; nunca sustituye a los anteriores |
 

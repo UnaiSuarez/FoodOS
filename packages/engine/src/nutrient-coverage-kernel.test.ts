@@ -854,3 +854,46 @@ describe("confirmación estructural — apps/web, salvo el gateway explícito de
     expect(collectExportedNames(gatewaySource, gatewayFile)).toEqual(["evaluateDiaryNutrientCoverageReadOnly"]);
   });
 });
+
+describe("días fiables Y no provisionales, decididos sobre la misma fecha", () => {
+  const known = { kcal: nv("known_nonzero", 500) };
+  const day = (n: number) => addDays("2026-01-01", n);
+  const run = (entries: DailyIntegrityEntry[]) => expectEvaluated(evaluateNutrientCoverage(windowInput(entries)));
+  const kcal = (r: DailyIntegrityEvaluated) => coverageOf(r, "kcal");
+
+  it("cada combinación en su fecha: solo cuenta la fiable que no es provisional", () => {
+    const r = run([
+      entry(day(0), known), // fiable, no provisional
+      entry(day(1), known, { quantityConfidence: "low" }), // fiable, provisional
+      entry(day(2), { kcal: nv("estimated", 500) }, { quantityConfidence: "low" }), // ni fiable ni firme
+      entry(day(3), { kcal: nv("estimated", 500) }), // no fiable, no provisional
+      entry(day(4), known), entry(day(4), { kcal: nv("legacy_unlabeled", 50), protein: nv("estimated", 1) }), // comida sin procedencia
+      entry(day(5), { kcal: nv("legacy_unlabeled", 500) }), // solo sin etiquetar
+    ]); // day(6) sin registro
+    expect(kcal(r)).toMatchObject({ daysWithReliableData: 2, daysWithReliableNonProvisionalData: 1 });
+    expect(r.provisionalDays).toBe(3);
+  });
+
+  it("no se deduce de los dos recuentos: un día no fiable y provisional no resta a los válidos", () => {
+    const r = run([
+      entry(day(0), known), entry(day(1), known), entry(day(2), known),
+      entry(day(3), { kcal: nv("estimated", 500) }, { quantityConfidence: "low" }),
+      entry(day(4), { kcal: nv("estimated", 500) }, { quantityConfidence: "low" }),
+    ]);
+    expect(kcal(r).daysWithReliableData).toBe(3);
+    expect(r.provisionalDays).toBe(2);
+    expect(kcal(r).daysWithReliableNonProvisionalData).toBe(3); // la resta daría 1
+  });
+
+  it("la provisionalidad es del día y la fiabilidad del nutriente", () => {
+    const r = run([entry(day(0), { kcal: nv("known_nonzero", 500), protein: nv("estimated", 20) })]);
+    expect(kcal(r).daysWithReliableNonProvisionalData).toBe(1);
+    expect(coverageOf(r, "protein").daysWithReliableNonProvisionalData).toBe(0);
+  });
+
+  it("nunca supera a los fiables y no reduce la ventana", () => {
+    const r = run([entry(day(0), known)]);
+    for (const row of r.perNutrient) expect(row.daysWithReliableNonProvisionalData).toBeLessThanOrEqual(row.daysWithReliableData);
+    expect(r.windowDays).toBe(7);
+  });
+});

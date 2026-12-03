@@ -65,7 +65,7 @@ export const INTEGRITY_POLICY = {
   calibration: "uncalibrated",
   dailyReliabilityThreshold: 0.8,
   provisionalKcalFractionThreshold: 0.25,
-  /** Fracción mínima de la ventana que la cota inferior de días fiables y no provisionales debe alcanzar. */
+  /** Fracción mínima de la ventana que deben alcanzar los días fiables en kcal y no provisionales. */
   minReliableNonProvisionalFraction: 0.85,
 } as const;
 
@@ -147,8 +147,8 @@ export interface ReviewSignals {
 export interface IntegrityGate {
   status: "not_evaluated" | "passed" | "blocked" | "not_evaluable";
   policy: typeof INTEGRITY_POLICY;
-  /** Cota INFERIOR max(0, días fiables en kcal − días provisionales); no es el recuento observado. */
-  lowerBoundReliableNonProvisionalDays: number | null;
+  /** Días fiables en kcal y no provisionales a la vez, contados por el kernel fecha a fecha. */
+  reliableNonProvisionalDays: number | null;
   windowDays: number;
   reasons: string[];
 }
@@ -247,21 +247,21 @@ function evaluateGate(
 ): IntegrityGate {
   const base = { policy: INTEGRITY_POLICY, windowDays: INTAKE_WINDOW_DAYS };
   if (report.status !== "evaluated") {
-    return { ...base, status: "not_evaluable", lowerBoundReliableNonProvisionalDays: null, reasons: [`El informe de integridad rechazó la entrada: ${report.reasons.join(", ")}.`] };
+    return { ...base, status: "not_evaluable", reliableNonProvisionalDays: null, reasons: [`El informe de integridad rechazó la entrada: ${report.reasons.join(", ")}.`] };
   }
   const kcal = report.perNutrient.find((n) => n.nutrient === "kcal");
-  const lowerBound = Math.max(0, (kcal?.daysWithReliableData ?? 0) - report.provisionalDays);
+  const validDays = kcal?.daysWithReliableNonProvisionalData ?? 0;
   if (completeness.status !== "complete") {
-    return { ...base, status: "not_evaluable", lowerBoundReliableNonProvisionalDays: lowerBound, reasons: ["No se puede acreditar que el diario de la ventana esté completo."] };
+    return { ...base, status: "not_evaluable", reliableNonProvisionalDays: validDays, reasons: ["No se puede acreditar que el diario de la ventana esté completo."] };
   }
   const needed = Math.ceil(INTEGRITY_POLICY.minReliableNonProvisionalFraction * report.windowDays);
-  const passed = lowerBound / report.windowDays >= INTEGRITY_POLICY.minReliableNonProvisionalFraction;
+  const passed = validDays / report.windowDays >= INTEGRITY_POLICY.minReliableNonProvisionalFraction;
   return {
     ...base,
     windowDays: report.windowDays,
     status: passed ? "passed" : "blocked",
-    lowerBoundReliableNonProvisionalDays: lowerBound,
-    reasons: passed ? [] : [`Como mínimo ${lowerBound} de ${report.windowDays} días tienen kcal fiables y no provisionales; el parámetro experimental pide ${needed}.`],
+    reliableNonProvisionalDays: validDays,
+    reasons: passed ? [] : [`${validDays} de ${report.windowDays} días tienen kcal fiables y no provisionales; el parámetro experimental pide ${needed}.`],
   };
 }
 
