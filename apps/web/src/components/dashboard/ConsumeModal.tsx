@@ -4,29 +4,9 @@ import { useMemo, useState } from "react";
 import type { InventoryItem } from "@foodos/types";
 import { actions, macrosForQuantity, useFoodOS, type ConsumeInventoryResult } from "@/lib/state";
 import { intentGuard, runGuardedIntentResult } from "@/lib/intent-guard";
-import { hasAtMostTwoDecimals } from "@/lib/pg-numeric";
+import { parseDeclaredGrams, WEIGHABLE_UNIT } from "@/lib/declared-grams";
 import { uid } from "@/lib/utils";
 import { Modal } from "./Modal";
-
-// El modo pesado solo se ofrece con inventario en gramos: en "kg",
-// inventory_items.quantity numeric(10,2) deja 10 g de granularidad y no
-// conserva el peso declarado (1,5 kg − 233 g = 1,267 kg se guardaría como 1,27).
-const WEIGHABLE_UNIT = "g";
-
-/** §20.5 — mismo saneado estricto que `sanitizeFoodLogProvenance`: finito,
- *  estrictamente positivo y con como mucho 2 decimales (la precisión
- *  persistida), o un mensaje de error comprensible. Nunca convierte una
- *  entrada vacía o inválida en 0 ni redondea en silencio un peso con más
- *  decimales: lo rechaza. */
-function parseDeclaredGrams(raw: string): { value: number } | { error: string } {
-  const text = raw.trim().replace(",", ".");
-  if (text === "") return { error: "Indica cuántos gramos has pesado." };
-  const value = Number(text);
-  if (!Number.isFinite(value)) return { error: "No es un número válido." };
-  if (value <= 0) return { error: "Debe ser mayor que 0." };
-  if (!hasAtMostTwoDecimals(value)) return { error: "Usa como máximo 2 decimales (0,01 g)." };
-  return { value };
-}
 
 // Consumo parcial de un alimento: eliges cuanto y ves sus macros en vivo.
 export function ConsumeModal({ item, onClose }: { item: InventoryItem; onClose: () => void }) {

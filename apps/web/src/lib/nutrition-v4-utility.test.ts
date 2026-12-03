@@ -271,7 +271,7 @@ const barcodeState: Fix = (e) => (e.source === "inventory" && e.nutrientStatus?.
 
 const FIXES: Array<{ name: string; fixes: Fix[] }> = [
   { name: "Hoy", fixes: [] },
-  { name: "(1) Confirmar la cantidad al consumir inventario", fixes: [inventoryWeighed] },
+  { name: "(1) Declarar «he pesado» al consumir inventario (ya posible también en «Registrar comida»)", fixes: [inventoryWeighed] },
   { name: "(2a) El total de receta y plato compuesto hereda la procedencia de sus ingredientes", fixes: [inheritRecipe] },
   { name: "(2b) (2a) + confirmar la cantidad de la ración", fixes: [inheritRecipe, portionConfirmed] },
   { name: "(3) (2b) + el plato rápido declara su procedencia", fixes: [inheritRecipe, quickMealDeclares, portionConfirmed] },
@@ -279,6 +279,61 @@ const FIXES: Array<{ name: string; fixes: Fix[] }> = [
   { name: "Todas", fixes: [inventoryWeighed, inheritRecipe, quickMealDeclares, portionConfirmed, barcodeState] },
 ];
 const applyFixes = (s: FoodOSState, fixes: Fix[]): FoodOSState => ({ ...s, foodLog: s.foodLog.map((e) => fixes.reduce((acc, f) => f(acc), e)) });
+
+// ─── Cantidad estimada frente a pesada: lo ÚNICO que cambia es la declaración ───
+
+/** El diario A2 con el alimento capturado por `source`, registrado estimado o con «he pesado». */
+function quantityDiary(source: Source, weighed: boolean): FoodOSState {
+  const draft = buildState({ meals: () => [] });
+  for (const date of dates) {
+    for (const fraction of [0.3, 0.4, 0.3]) {
+      const grams = Math.round((Math.round(targetKcal(date) * fraction) / INGREDIENT.kcal) * 100 * 100) / 100;
+      const item = capture(nextId(), INGREDIENT.name, INGREDIENT.kcal, source);
+      draft.inventory.push(item);
+      draft.debugDate = date;
+      expect(actions.consumeInventoryItem(draft, item.id, weighed ? { declaredGrams: grams } : { qty: grams }, "lunch").kind).toBe("written");
+    }
+  }
+  draft.debugDate = REF;
+  return draft;
+}
+
+const QUANTITY_CASES: Array<{ name: string; source: Source }> = [
+  { name: "A2 · alimento manual con estado en el nombre", source: "manual_con_estado" },
+  { name: "El mismo diario con alimento sin procedencia (anterior a las etiquetas)", source: "antiguo" },
+  { name: "El mismo diario con producto escaneado (crudo/cocido sin confirmar)", source: "codigo_de_barras" },
+];
+
+/** Todo lo de una entrada salvo su identificador (aleatorio) y la confianza en la cantidad. */
+const exceptQuantity = (e: FoodLogEntry) => ({ ...e, id: undefined, quantityConfidence: undefined });
+
+describe("cantidad estimada frente a pesada sobre el diario A2 (datos ficticios)", () => {
+  it("el diario construido para la comparación es A2, y pesado es A1: solo cambia la cantidad", () => {
+    const a2 = buildState(DIARIES.find((d) => d.key === "A2")!.plan);
+    const a1 = buildState(DIARIES.find((d) => d.key === "A1")!.plan);
+    expect(a1.foodLog.map(exceptQuantity)).toEqual(a2.foodLog.map(exceptQuantity));
+  });
+
+  it.each(QUANTITY_CASES)("$name: alimentos, kcal, procedencia y estado idénticos", ({ source }) => {
+    const estimated = quantityDiary(source, false);
+    const weighed = quantityDiary(source, true);
+    expect(weighed.foodLog).toHaveLength(DAYS * 3);
+    expect(weighed.foodLog.map(exceptQuantity)).toEqual(estimated.foodLog.map(exceptQuantity));
+    expect(estimated.foodLog.every((e) => e.quantityConfidence === undefined)).toBe(true);
+    expect(weighed.foodLog.every((e) => e.quantityConfidence?.level === "high" && e.quantityConfidence.declaredGrams === e.qty)).toBe(true);
+  });
+
+  it("A2 pasa de 0 a 28 días que cuentan; sin procedencia o sin estado, pesar no basta", () => {
+    const run = (source: Source, weighed: boolean) => evaluate(quantityDiary(source, weighed));
+    expect(run("manual_con_estado", false)).toMatchObject({ reliable: 28, provisional: 28, validDays: 0 });
+    expect(run("manual_con_estado", true)).toMatchObject({ reliable: 28, provisional: 0, validDays: 28 });
+    for (const source of ["antiguo", "codigo_de_barras"] as const) {
+      const o = run(source, true);
+      expect(o, source).toMatchObject({ reliable: 0, validDays: 0 });
+      expect(o.comparison.integrityGate!.status, source).toBe("blocked");
+    }
+  });
+});
 
 describe("utilidad de la comparación con diarios variados (datos ficticios)", () => {
   it("resultados esperables de cada diario", () => {
@@ -342,6 +397,11 @@ describe("utilidad de la comparación con diarios variados (datos ficticios)", (
       return `${o.validDays} de ${DAYS} (${o.comparison.integrityGate!.status === "passed" ? "pasa" : "veta"})`;
     })]);
 
+    const quantities = QUANTITY_CASES.flatMap(({ name, source }) => [false, true].map((weighed) => {
+      const o = evaluate(quantityDiary(source, weighed));
+      return [name, weighed ? "Pesada y declarada" : "Estimada", o.reliable, o.provisional, o.validDays, o.comparison.integrityGate!.status];
+    }));
+
     const markdown = [
       "# Utilidad de la comparación v3.1/v4 con diarios variados — resultados",
       "",
@@ -359,6 +419,12 @@ describe("utilidad de la comparación con diarios variados (datos ficticios)", (
       "",
       table(["Diario", "Con registro", "Plausibles", "Con objetivo", "Fiables (kcal)", "Provisionales", "Solo sin etiquetar", "Sin registro", "Cuentan"],
         outcomes.map(({ key, o }) => [key, o.logged, o.plausible, o.withGoal, o.reliable, o.provisional, o.legacy, o.unlogged, o.validDays])),
+      "",
+      "## Cantidad estimada frente a pesada",
+      "",
+      "Cada pareja usa los mismos alimentos, kcal, procedencia y estado crudo/cocido; solo cambia si la cantidad se declara con «he pesado». Declararla afirma algo sobre la cantidad, nada más.",
+      "",
+      table(["Diario (28 días)", "Cantidad", "Fiables (kcal)", "Provisionales", "Fiables y no provisionales", "Puerta"], quantities),
       "",
       "## Por qué no cuenta cada día",
       "",

@@ -35,7 +35,7 @@ Una sola comida así excluye el **día entero**, aunque sea el 5 % de las kcal: 
 
 Otros puntos de pérdida:
 
-- **Cantidad en el camino habitual:** la pestaña de inventario de «Registrar comida» (`LogMealModal`) solo envía `{ qty }`. «He pesado» existe en `ConsumeModal`, no ahí. Sin declaración, la cantidad es `low` y el día queda provisional.
+- **Cantidad en el camino habitual:** sin declarar el peso, la cantidad es `low` y el día queda provisional. «He pesado» está disponible en `ConsumeModal` y en la pestaña de inventario de «Registrar comida» (`LogMealModal`), solo con inventario en gramos y desmarcado por defecto.
 - **Productos escaneados:** `resolveFoodStateConfidenceForProduct` devuelve siempre `unknown`; en ningún punto se pregunta crudo/cocido.
 - **Catálogo local:** `localCatalogStatusFromValue` es `legacy_unlabeled` por decisión (sin fuente por ficha).
 - **Entradas antiguas:** no hay nada que recuperar.
@@ -46,7 +46,7 @@ El [PR #160](https://github.com/UnaiSuarez/FoodOS/pull/160) incorporó el recuen
 
 ## Recomendación (qué mejorar primero)
 
-1. **Ofrecer «he pesado» en «Registrar comida».** Reutiliza el mecanismo existente. En A2, de 0 a 28 días si la persona pesa y lo declara.
+1. **Ofrecer «he pesado» en «Registrar comida»** (hecho). En A2, de 0 a 28 días si la persona pesa y lo declara. Pesar no basta si falta la procedencia o el estado crudo/cocido: esos diarios siguen en 0 (tabla «Cantidad estimada frente a pesada»).
 2. **Conservar la procedencia del total en recetas y platos compuestos** cuando todos los ingredientes la tienen y no hay corrección manual, y permitir confirmar la ración. En B, de 12 a 20 días. Heredar sin confirmar la ración no sube ningún día.
 3. **Declarar la procedencia al crear un plato rápido.** En B, de 20 a 24 días al añadirlo a la mejora anterior.
 4. **Preguntar crudo o cocido al escanear.** En A3, de 0 a 28 días.
@@ -55,8 +55,8 @@ La prioridad entre las mejoras depende de cómo registre cada persona. Estos dia
 
 ## Límites
 
-- Los contrafácticos alteran las entradas dentro de la prueba y **suponen que el dato añadido es cierto**. Ninguna mejora está implementada.
+- Los contrafácticos alteran las entradas dentro de la prueba y **suponen que el dato añadido es cierto**. De las mejoras, solo la 1 está implementada.
 - La composición de los diarios determina las cifras; no representan a usuarios.
-- Se usan las funciones de captura y registro, no la interfaz pulsada a mano.
+- Se usan las funciones de captura y registro. El paso de 0 a 28 de A2 se comprueba además pulsando el modal en `LogMealModal.weighed.test.tsx`.
 - Peso y sesiones siguen sin procedencia.
 - No se ha probado con datos reales ni con Supabase alojado.

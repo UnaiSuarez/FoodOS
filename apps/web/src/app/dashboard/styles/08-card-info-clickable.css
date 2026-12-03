@@ -516,6 +516,28 @@
 }
 .lm-inv-remove:hover { color: #f87171; }
 
+/* «He pesado» por alimento: ocupa una línea propia bajo la fila */
+.lm-inv-row { flex-wrap: wrap; }
+.lm-inv-weigh { flex-basis: 100%; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; padding-left: 18px; font-size: 12.5px; }
+.lm-inv-weigh .lm-inv-weigh-check, .lm-inv-weigh .lm-inv-weigh-grams { display: flex; flex-direction: row; align-items: center; gap: 6px; margin: 0; cursor: pointer; white-space: nowrap; }
+.lm-inv-weigh .lm-inv-weigh-check input { width: 16px; height: 16px; min-height: 0; margin: 0; padding: 0; flex: none; accent-color: var(--green); }
+.lm-inv-weigh .lm-inv-weigh-grams input {
+  width: 90px;
+  min-height: 0;
+  margin: 0;
+  padding: 3px 5px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--surface2);
+  color: var(--text);
+  font-size: 13px;
+  text-align: right;
+}
+.lm-inv-weigh small, .lm-inv-weigh-summary, .lm-inv-weigh-error, .lm-inv-weigh-warning { flex-basis: 100%; font-size: 12px; }
+.lm-inv-weigh-summary { color: var(--muted); }
+.lm-inv-weigh-error { color: var(--red, #f87171); }
+.lm-inv-weigh-warning { color: var(--amber, #fbbf24); }
+
 /* Recipe list */
 .lm-recipe-list {
   list-style: none;
