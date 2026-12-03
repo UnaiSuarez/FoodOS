@@ -264,8 +264,8 @@ export function ComparisonView({ result }: { result: NutritionComparison }) {
           )}
           {integrityGate && (
             <p data-testid="v4-gate">
-              Puerta de integridad (EXPERIMENTAL, sin calibrar): <code>{integrityGate.status}</code>. Cota inferior de días fiables y no provisionales:{" "}
-              {integrityGate.lowerBoundReliableNonProvisionalDays ?? "—"} de {integrityGate.windowDays}; parámetro experimental {INTEGRITY_POLICY.minReliableNonProvisionalFraction} (fiabilidad diaria {INTEGRITY_POLICY.dailyReliabilityThreshold}, provisional {INTEGRITY_POLICY.provisionalKcalFractionThreshold}). Es una medida distinta de la cobertura del registro y solo puede vetar o anotar.
+              Puerta de integridad (EXPERIMENTAL, sin calibrar): <code>{integrityGate.status}</code>. Días fiables en kcal y no provisionales:{" "}
+              <strong>{integrityGate.reliableNonProvisionalDays ?? "—"} de {integrityGate.windowDays}</strong>; parámetro experimental {INTEGRITY_POLICY.minReliableNonProvisionalFraction} (fiabilidad diaria {INTEGRITY_POLICY.dailyReliabilityThreshold}, provisional {INTEGRITY_POLICY.provisionalKcalFractionThreshold}). Es una medida distinta de la cobertura del registro y solo puede vetar o anotar.
             </p>
           )}
         </section>

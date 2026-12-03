@@ -103,6 +103,8 @@ for (const [name, viewport] of Object.entries(viewports)) {
           await expect(card.getByTestId("v4-presentation")).toContainText("Propuesta HIPOTÉTICA");
           await expect(card.getByTestId("v4-proposal")).toBeVisible();
           await expect(card.getByTestId("v4-differences")).toContainText("Reparto diario");
+          await expect(card.getByTestId("v4-gate")).toContainText("Días fiables en kcal y no provisionales: 28 de 28");
+          await expect(card).not.toContainText("Cota inferior");
         } else {
           await expect(card.getByTestId("v4-presentation")).toContainText("V4 no decide: falta evidencia.");
           await expect(card.getByTestId("v4-presentation")).toContainText("Faltan pesajes");

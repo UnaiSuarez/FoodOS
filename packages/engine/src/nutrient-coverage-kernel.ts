@@ -331,6 +331,9 @@ function computeEvaluated(request: ValidatedRequest): DailyIntegrityEvaluated {
   let legacyUnlabeledDays = 0;
   let provisionalDays = 0;
   const reliableDaysByNutrient = new Map<NutrientKey, number>(NUTRIENT_KEYS.map((key) => [key, 0]));
+  // Fiable para el nutriente Y no provisional, decidido día a día: los dos recuentos por separado no permiten
+  // deducirlo (un mismo día puede no ser fiable y además ser provisional).
+  const reliableNonProvisionalDaysByNutrient = new Map<NutrientKey, number>(NUTRIENT_KEYS.map((key) => [key, 0]));
 
   for (const dayEntries of byDate.values()) {
     // legacy_unlabeled: cada NutrientValue presente en cada entrada del día
@@ -382,7 +385,8 @@ function computeEvaluated(request: ValidatedRequest): DailyIntegrityEvaluated {
       ),
     );
     const provisionalFraction = assertFinite(provisionalWeight / totalWeight);
-    if (provisionalFraction > request.provisionalKcalFractionThreshold) {
+    const isProvisional = provisionalFraction > request.provisionalKcalFractionThreshold;
+    if (isProvisional) {
       provisionalDays += 1;
     }
 
@@ -396,6 +400,7 @@ function computeEvaluated(request: ValidatedRequest): DailyIntegrityEvaluated {
       const reliableFraction = assertFinite(reliableWeight / totalWeight);
       if (reliableFraction >= request.dailyReliabilityThreshold) {
         reliableDaysByNutrient.set(key, (reliableDaysByNutrient.get(key) ?? 0) + 1);
+        if (!isProvisional) reliableNonProvisionalDaysByNutrient.set(key, (reliableNonProvisionalDaysByNutrient.get(key) ?? 0) + 1);
       }
     }
   }
@@ -406,6 +411,7 @@ function computeEvaluated(request: ValidatedRequest): DailyIntegrityEvaluated {
       nutrient,
       windowDays,
       daysWithReliableData,
+      daysWithReliableNonProvisionalData: reliableNonProvisionalDaysByNutrient.get(nutrient) ?? 0,
       coverageFraction: assertFinite(daysWithReliableData / windowDays),
     };
   });

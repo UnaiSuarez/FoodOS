@@ -105,7 +105,7 @@ describe("calidad frente a motor: la puerta experimental solo veta o anota", () 
     const state = stateWith({ profile: p, weightLog: weights(29, 0.03), nutritionGoalsHistory: ledger(p, 29), foodLog: diary(p, 28, (date, kcal) => entry({ date, kcal, source: "recipe" })) });
     const c = compare(state);
     expect(c.coordinator?.status).toBe("adjustment_proposal"); // el motor no se altera
-    expect(c.integrityGate).toMatchObject({ status: "blocked", lowerBoundReliableNonProvisionalDays: 0, policy: { calibration: "uncalibrated", minReliableNonProvisionalFraction: 0.85 } });
+    expect(c.integrityGate).toMatchObject({ status: "blocked", reliableNonProvisionalDays: 0, policy: { calibration: "uncalibrated", minReliableNonProvisionalFraction: 0.85 } });
     expect(c.presentation.headline).toMatch(/habría propuesto .* no es verificable/);
     expect(INTEGRITY_POLICY.minReliableNonProvisionalFraction).toBe(0.85);
   });

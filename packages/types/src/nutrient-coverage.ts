@@ -99,6 +99,10 @@ export interface NutrientCoverageResult {
    *  para que cada fila de `perNutrient` sea autocontenida. */
   windowDays: number;
   daysWithReliableData: number;
+  /** Días que, en la MISMA fecha, son fiables para este nutriente y no son
+   *  provisionales. Recuento exacto: no se puede derivar de
+   *  `daysWithReliableData` y `provisionalDays`. */
+  daysWithReliableNonProvisionalData: number;
   /** `daysWithReliableData / windowDays`. NUNCA se compara aquí contra
    *  ningún umbral — el kernel comunica la fracción, no decide si basta.
    *  Esa decisión es de quien consuma el resultado (documento de diseño
@@ -108,8 +112,8 @@ export interface NutrientCoverageResult {
 
 /**
  * Sin estado `insufficient_data`: las fracciones están definidas también
- * con cero días fiables. Invariante: `0 <= daysWithReliableData <=
- * windowDays` para cada fila de `perNutrient`, y `unloggedDays +
+ * con cero días fiables. Invariante: `0 <= daysWithReliableNonProvisionalData
+ * <= daysWithReliableData <= windowDays` para cada fila de `perNutrient`, y `unloggedDays +
  * legacyUnlabeledDays + provisionalDays <= windowDays` (un día cuenta como
  * mucho en uno de los tres — ver el kernel para la precedencia exacta;
  * ninguno de los tres es aditivo con "fiable", que se calcula por
