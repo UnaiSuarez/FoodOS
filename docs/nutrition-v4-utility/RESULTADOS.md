@@ -24,6 +24,19 @@ La puerta de integridad (0.85: 24 de 28 días) es **experimental, sin calibrar**
 | B | 28 | 28 | 28 | 12 | 16 | 0 | 0 | 12 |
 | C | 23 | 20 | 15 | 0 | 0 | 23 | 5 | 0 |
 
+## Cantidad estimada frente a pesada
+
+Cada pareja usa los mismos alimentos, kcal, procedencia y estado crudo/cocido; solo cambia si la cantidad se declara con «he pesado». Declararla afirma algo sobre la cantidad, nada más.
+
+| Diario (28 días) | Cantidad | Fiables (kcal) | Provisionales | Fiables y no provisionales | Puerta |
+| --- | --- | --- | --- | --- | --- |
+| A2 · alimento manual con estado en el nombre | Estimada | 28 | 28 | 0 | blocked |
+| A2 · alimento manual con estado en el nombre | Pesada y declarada | 28 | 0 | 28 | passed |
+| El mismo diario con alimento sin procedencia (anterior a las etiquetas) | Estimada | 0 | 0 | 0 | blocked |
+| El mismo diario con alimento sin procedencia (anterior a las etiquetas) | Pesada y declarada | 0 | 0 | 0 | blocked |
+| El mismo diario con producto escaneado (crudo/cocido sin confirmar) | Estimada | 0 | 28 | 0 | blocked |
+| El mismo diario con producto escaneado (crudo/cocido sin confirmar) | Pesada y declarada | 0 | 0 | 0 | blocked |
+
 ## Por qué no cuenta cada día
 
 | Causa | A1 | A2 | A3 | B | C |
@@ -78,7 +91,7 @@ Cada celda muestra cuántos días cuentan y el resultado de la puerta experiment
 | Mejora supuesta | A2 | A3 | B | C |
 | --- | --- | --- | --- | --- |
 | Hoy | 0 de 28 (veta) | 0 de 28 (veta) | 12 de 28 (veta) | 0 de 28 (veta) |
-| (1) Confirmar la cantidad al consumir inventario | 28 de 28 (pasa) | 0 de 28 (veta) | 12 de 28 (veta) | 0 de 28 (veta) |
+| (1) Declarar «he pesado» al consumir inventario (ya posible también en «Registrar comida») | 28 de 28 (pasa) | 0 de 28 (veta) | 12 de 28 (veta) | 0 de 28 (veta) |
 | (2a) El total de receta y plato compuesto hereda la procedencia de sus ingredientes | 0 de 28 (veta) | 0 de 28 (veta) | 12 de 28 (veta) | 0 de 28 (veta) |
 | (2b) (2a) + confirmar la cantidad de la ración | 0 de 28 (veta) | 0 de 28 (veta) | 20 de 28 (veta) | 0 de 28 (veta) |
 | (3) (2b) + el plato rápido declara su procedencia | 0 de 28 (veta) | 0 de 28 (veta) | 24 de 28 (pasa) | 0 de 28 (veta) |

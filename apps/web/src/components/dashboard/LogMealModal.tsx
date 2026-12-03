@@ -1,8 +1,11 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import type { MacroTotals, MealType, NutrientKey, NutrientStatus, Recipe, UnitSizeUnit } from "@foodos/types";
+import { flushSync } from "react-dom";
+import type { InventoryItem, MacroTotals, MealType, NutrientKey, NutrientStatus, Recipe, UnitSizeUnit } from "@foodos/types";
 import { actions, allRecipes, getToday, macrosForQuantity, useFoodOS } from "@/lib/state";
+import { parseDeclaredGrams, WEIGHABLE_UNIT } from "@/lib/declared-grams";
+import { intentGuard, runGuardedIntentResult } from "@/lib/intent-guard";
 import { loadAIConfig } from "@/lib/ai-config";
 import { estimateMealFromPhoto, estimateMealMacros } from "@/lib/ai-inventory";
 import { buildDishLogEntry, buildExternalLogEntry } from "@/lib/food-log-entries";
@@ -119,6 +122,12 @@ export function LogMealModal({ onClose }: { onClose: () => void }) {
   // ── Tab Inventario ─────────────────────────────────────────────────────────
   const [invFilter, setInvFilter] = useState("");
   const [selectedQtys, setSelectedQtys] = useState<Map<string, number>>(new Map());
+  // «He pesado», por alimento seleccionado: estar en el mapa = casilla marcada
+  // (el valor es lo tecleado). Estado del montaje: cada apertura empieza vacía.
+  const [weighedInputs, setWeighedInputs] = useState<Map<string, string>>(new Map());
+  const [invBlockedReason, setInvBlockedReason] = useState<string | null>(null);
+  // Una intención por montaje, como en ConsumeModal: un doble clic no duplica la comida.
+  const [invIntentId] = useState(() => uid());
 
   const filteredInventory = useMemo(() =>
     state.inventory.filter(i =>
@@ -132,26 +141,113 @@ export function LogMealModal({ onClose }: { onClose: () => void }) {
       else next.set(id, defaultQty);
       return next;
     });
+    setWeighed(id, false);
   }
 
-  const invMacroTotal = useMemo(() => {
-    const list: MacroTotals[] = [];
-    for (const [id, qty] of selectedQtys) {
-      const item = state.inventory.find(i => i.id === id);
-      if (item) list.push(macrosForQuantity(item, qty));
-    }
-    return sumMacros(list);
-  }, [selectedQtys, state.inventory]);
+  function setWeighed(id: string, checked: boolean) {
+    setWeighedInputs(prev => {
+      const next = new Map(prev);
+      if (checked) next.set(id, "");
+      else next.delete(id);
+      return next;
+    });
+    setInvBlockedReason(null);
+  }
+
+  /** Lo que se puede afirmar HOY de un peso declarado: el motivo por el que no
+      vale, o los gramos que el escritor registrará (lo declarado, o el stock
+      entero si no llega) con sus macros. */
+  function weighedPreview(item: InventoryItem, raw: string) {
+    if (item.unit !== WEIGHABLE_UNIT) return { error: "La unidad ha cambiado: ya no está en gramos. Desmarca «He pesado» y revisa la cantidad." };
+    const declared = parseDeclaredGrams(raw);
+    if ("error" in declared) return declared;
+    const grams = Math.min(declared.value, item.qty);
+    return { declared: declared.value, grams, reduced: declared.value > item.qty, macros: macrosForQuantity(item, grams) };
+  }
+
+  const invalidWeighed: string[] = [];
+  const invMacroList: MacroTotals[] = [];
+  for (const [id, qty] of selectedQtys) {
+    const item = state.inventory.find(i => i.id === id);
+    if (!item) continue;
+    const raw = weighedInputs.get(id);
+    if (raw === undefined) { invMacroList.push(macrosForQuantity(item, qty)); continue; }
+    const preview = weighedPreview(item, raw);
+    if ("error" in preview) invalidWeighed.push(item.name);
+    else invMacroList.push(preview.macros);
+  }
+  const invMacroTotal = sumMacros(invMacroList);
 
   function confirmInventory() {
-    if (selectedQtys.size === 0) return;
-    mutate(draft => {
-      for (const [id, qty] of selectedQtys) {
-        actions.consumeInventoryItem(draft, id, { qty }, mealType);
+    if (selectedQtys.size === 0 || invalidWeighed.length > 0) return;
+    setInvBlockedReason(null);
+
+    const outcome = runGuardedIntentResult(
+      intentGuard,
+      invIntentId,
+      () => {
+        let result:
+          | { kind: "written"; count: number; reduced: string[] }
+          | { kind: "stale_declaration"; missing: string[]; changed: string[] }
+          | undefined;
+        let applied = false;
+        // flushSync: el actualizador de mutate() es un setState y React puede
+        // aplazarlo; sin forzarlo, el resultado aún no existiría al leerlo y una
+        // comida ya registrada se daría por fallida (y se repetiría al reintentar).
+        flushSync(() => { applied = mutate(draft => {
+          // Antes de escribir nada: si algún alimento pesado ya no admite la
+          // declaración, no se registra la comida a medias.
+          const missing: string[] = [];
+          const changed: string[] = [];
+          for (const id of weighedInputs.keys()) {
+            const item = draft.inventory.find(i => i.id === id);
+            if (!item || !(item.qty > 0)) missing.push(id);
+            else if (item.unit !== WEIGHABLE_UNIT) changed.push(item.name);
+          }
+          if (missing.length > 0 || changed.length > 0) {
+            result = { kind: "stale_declaration", missing, changed };
+            return false; // sin cambios
+          }
+          let count = 0;
+          const reduced: string[] = [];
+          for (const [id, qty] of selectedQtys) {
+            const raw = weighedInputs.get(id);
+            const declared = raw === undefined ? null : parseDeclaredGrams(raw);
+            if (declared && "error" in declared) continue; // ya excluido arriba
+            const name = draft.inventory.find(i => i.id === id)?.name ?? "";
+            const written = actions.consumeInventoryItem(draft, id, declared ? { declaredGrams: declared.value } : { qty }, mealType);
+            if (written.kind === "written" || written.kind === "written_reduced") count++;
+            if (declared && written.kind === "written_reduced") reduced.push(name);
+          }
+          result = { kind: "written", count, reduced };
+        }); });
+        return applied && result ? result : { kind: "mutation_blocked" as const };
+      },
+      r => r.kind === "written",
+    );
+    if ("claimed" in outcome) return;
+
+    if (outcome.kind === "mutation_blocked") {
+      setInvBlockedReason("No se pudo registrar ahora mismo — inténtalo de nuevo en unos segundos.");
+      return;
+    }
+    if (outcome.kind === "stale_declaration") {
+      // Los que ya no existen salen de la selección: su fila ha desaparecido.
+      for (const id of outcome.missing) {
+        setSelectedQtys(prev => { const next = new Map(prev); next.delete(id); return next; });
+        setWeighed(id, false);
       }
-    });
-    const n = selectedQtys.size;
-    showToast(`${n} alimento${n !== 1 ? "s" : ""} registrado${n !== 1 ? "s" : ""} en el diario`);
+      setInvBlockedReason([
+        "No se ha registrado nada.",
+        outcome.missing.length > 0 ? "Un alimento que habías pesado ya no está en el inventario y se ha quitado de la selección." : "",
+        outcome.changed.length > 0 ? `Ha cambiado la unidad de: ${outcome.changed.join(", ")}.` : "",
+        "Revisa la comida y vuelve a registrarla.",
+      ].filter(Boolean).join(" "));
+      return;
+    }
+    const n = outcome.count;
+    const note = outcome.reduced.length > 0 ? `. Sin stock suficiente para el peso indicado: ${outcome.reduced.join(", ")} (cantidad con confianza baja)` : "";
+    showToast(`${n} alimento${n !== 1 ? "s" : ""} registrado${n !== 1 ? "s" : ""} en el diario${note}`);
     onClose();
   }
 
@@ -533,7 +629,7 @@ export function LogMealModal({ onClose }: { onClose: () => void }) {
 
   // ── Render ─────────────────────────────────────────────────────────────────
   const canConfirm = {
-    inventory: selectedQtys.size > 0,
+    inventory: selectedQtys.size > 0 && invalidWeighed.length === 0,
     recipe: selectedRecipe !== null,
     dish: dishIngredients.length > 0,
     external: extMacros !== null && extName.trim().length > 0,
@@ -611,6 +707,9 @@ export function LogMealModal({ onClose }: { onClose: () => void }) {
             {filteredInventory.map(item => {
               const checked = selectedQtys.has(item.id);
               const qty = selectedQtys.get(item.id) ?? item.qty;
+              const weighedRaw = checked ? weighedInputs.get(item.id) : undefined;
+              const weighed = weighedRaw !== undefined;
+              const preview = weighedRaw !== undefined ? weighedPreview(item, weighedRaw) : null;
               return (
                 <li
                   key={item.id}
@@ -624,20 +723,25 @@ export function LogMealModal({ onClose }: { onClose: () => void }) {
                   </small>
                   {checked ? (
                     <div className="lm-inv-qty" onClick={e => e.stopPropagation()}>
-                      <input
-                        type="number"
-                        min="0.1"
-                        step="0.1"
-                        value={qty}
-                        onChange={e =>
-                          setSelectedQtys(prev => {
-                            const next = new Map(prev);
-                            next.set(item.id, Number(e.target.value));
-                            return next;
-                          })
-                        }
-                      />
-                      <span>{item.unit}</span>
+                      {!weighed && (
+                        <>
+                          <input
+                            type="number"
+                            min="0.1"
+                            step="0.1"
+                            aria-label={`Cantidad de ${item.name} (${item.unit})`}
+                            value={qty}
+                            onChange={e =>
+                              setSelectedQtys(prev => {
+                                const next = new Map(prev);
+                                next.set(item.id, Number(e.target.value));
+                                return next;
+                              })
+                            }
+                          />
+                          <span>{item.unit}</span>
+                        </>
+                      )}
                       <button
                         className="lm-inv-remove"
                         onClick={e => { e.stopPropagation(); toggleItem(item.id, item.qty); }}
@@ -645,12 +749,54 @@ export function LogMealModal({ onClose }: { onClose: () => void }) {
                       >×</button>
                     </div>
                   ) : null}
+                  {checked && (item.unit === WEIGHABLE_UNIT || weighed) && (
+                    <div className="lm-inv-weigh" role="group" aria-label={`Peso de ${item.name}`} onClick={e => e.stopPropagation()}>
+                      <label className="lm-inv-weigh-check">
+                        <input type="checkbox" checked={weighed} onChange={e => setWeighed(item.id, e.target.checked)} />
+                        He pesado esta cantidad (g)
+                      </label>
+                      {weighed && (
+                        <label className="lm-inv-weigh-grams">
+                          Gramos pesados
+                          <input
+                            type="number"
+                            min="0"
+                            step="0.01"
+                            placeholder="p. ej. 233"
+                            autoFocus
+                            value={weighedRaw}
+                            onChange={e => {
+                              const value = e.target.value;
+                              setWeighedInputs(prev => new Map(prev).set(item.id, value));
+                              setInvBlockedReason(null);
+                            }}
+                          />
+                        </label>
+                      )}
+                      {preview && "error" in preview && <small className="lm-inv-weigh-error" role="alert">{preview.error}</small>}
+                      {preview && !("error" in preview) && (
+                        <small className={preview.reduced ? "lm-inv-weigh-warning" : "lm-inv-weigh-summary"} role={preview.reduced ? "alert" : undefined}>
+                          {preview.reduced && `Solo quedan ${item.qty} g, no los ${preview.declared} g indicados. La cantidad quedará con confianza baja. `}
+                          Se registrarán <strong>{preview.grams} g</strong>: {preview.macros.kcal} kcal · {preview.macros.protein} g prot · {preview.macros.carbs} g carb · {preview.macros.fat} g grasa.
+                        </small>
+                      )}
+                    </div>
+                  )}
+                  {checked && item.unit === "kg" && !weighed && (
+                    <small className="lm-inv-weigh lm-inv-weigh-summary">
+                      Declarar un peso exacto solo está disponible con inventario en gramos; en kg se registra la cantidad estimada.
+                    </small>
+                  )}
                 </li>
               );
             })}
           </ul>
 
-          {selectedQtys.size > 0 && <MacroBar macros={invMacroTotal} />}
+          {selectedQtys.size > 0 && invalidWeighed.length === 0 && <MacroBar macros={invMacroTotal} />}
+          {invalidWeighed.length > 0 && (
+            <p className="lm-inv-weigh-error">Revisa los gramos pesados de: {invalidWeighed.join(", ")}.</p>
+          )}
+          {invBlockedReason && <p className="lm-inv-weigh-warning" role="alert">{invBlockedReason}</p>}
 
           <BottomBar
             disabled={!canConfirm.inventory}
