@@ -8,6 +8,7 @@
 // proveedor (plan-state-provider.test.tsx).
 import { test, expect, type Page, type Request, type Route } from "@playwright/test";
 import { mkdirSync, writeFileSync } from "node:fs";
+import { randomUUID } from "node:crypto";
 import {
   acceptArgs, assertIsolated, createQaUser, deleteQaUser, propose, serverGoal, serverOffset, signedClient, todayUtc, type QaUser,
 } from "./helpers";
@@ -16,11 +17,14 @@ import { PLAN_RECONCILE_MAX_REPUSH } from "../src/lib/plan-state";
 import type { SupabaseClient } from "@supabase/supabase-js";
 
 const evidence: Record<string, unknown> = {};
+const idsEvidence: unknown[] = [];
 test.describe.configure({ mode: "serial" });
 test.beforeAll(() => assertIsolated());
 test.afterAll(() => {
   mkdirSync("stack-evidence", { recursive: true });
-  writeFileSync("stack-evidence/browser.json", JSON.stringify({ note: "datos sintéticos; stack local desechable; sin secretos", evidence }, null, 2));
+  const pass = process.env.STACK_PASS ?? "";
+  writeFileSync(`stack-evidence/browser${pass}.json`, JSON.stringify({ note: "datos sintéticos; stack local desechable; sin secretos", evidence }, null, 2));
+  writeFileSync(`stack-evidence/a3-ids${pass}.json`, JSON.stringify({ note: "A1-A3: IDs y ajuste en dispositivo y base antes y después de recargar", idsEvidence }, null, 2));
 });
 
 const READBACK = "**/rest/v1/rpc/fn_plan_state_read";
@@ -99,6 +103,48 @@ async function bootDevice(page: Page, label: string) {
   const goal = (await serverGoal(a, user.id))!;
   return { user, a, goal, weightRows: async () => ((await a.from("weight_log").select("log_date, kg").eq("user_id", user.id)).data ?? []) };
 }
+/** Dos artículos sintéticos, insertados tras la primera hidratación (que crea los almacenes) y cargados al recargar. */
+async function seedInventory(page: Page, c: SupabaseClient, userId: string): Promise<void> {
+  const store = await c.from("almacenes").select("id").eq("owner_id", userId).limit(1);
+  if (!store.data?.[0]) throw new Error(`no hay almacén sintético: ${store.error?.message}`);
+  const inserted = await c.from("inventory_items").insert(["arroz", "pollo"].map((name) => ({
+    id: randomUUID(), owner_id: userId, almacen_id: store.data![0].id, name: `${name} sintético`, quantity: 500, unit: "g",
+  })));
+  if (inserted.error) throw new Error(`inventario sintético: ${inserted.error.message}`);
+  await page.reload();
+  await expect.poll(async () => ((await localState(page)).inventory ?? []).length, { timeout: 60_000 }).toBe(2);
+  await expect(badge(page)).toHaveText("Guardado", { timeout: 60_000 });
+}
+
+const short = (ids: string[]) => ids.map((id) => id.slice(0, 8)).sort();
+/** Foto a la vez del dispositivo (envelope y pantalla) y de la base (sesión del propio usuario). */
+async function snapshotBoth(page: Page, c: SupabaseClient, userId: string) {
+  const device = await page.evaluate(() => {
+    const key = Object.keys(localStorage).find((k) => k.startsWith("foodos-user-state-v2-"));
+    const raw = JSON.parse(localStorage.getItem(key ?? "foodos-appweb-state-v1") ?? "{}") as Record<string, any>;
+    const s = (key ? raw.state : raw) ?? {};
+    return {
+      source: key ? "envelope" : "local", pending: raw.pending?.revision ?? null,
+      setting: s.settings?.expiryWarnDays as number | undefined, offset: s.profile?.adaptiveKcalOffsetKcal as number | undefined,
+      inventory: ((s.inventory ?? []) as Array<{ id: string }>).map((i) => i.id),
+    };
+  });
+  const [inv, goals] = await Promise.all([
+    c.from("inventory_items").select("id").eq("owner_id", userId),
+    c.from("nutrition_goals").select("goal_date").eq("user_id", userId),
+  ]);
+  if (inv.error || goals.error) throw new Error(`foto de la base: ${inv.error?.message ?? goals.error?.message}`);
+  return {
+    badge: await badge(page).textContent(),
+    screen: Number(await page.locator('input[type="range"]').first().inputValue()),
+    device: { ...device, inventory: short(device.inventory) },
+    server: {
+      setting: (await serverSetting(c, userId)) as number | undefined, offset: await serverOffset(c, userId),
+      inventory: short(inv.data.map((r) => r.id as string)), goalDates: goals.data.map((r) => r.goal_date as string).sort(),
+    },
+  };
+}
+
 async function serverSetting(c: SupabaseClient, userId: string): Promise<unknown> {
   const r = await c.from("user_profiles").select("extra_state").eq("user_id", userId).maybeSingle();
   return ((r.data?.extra_state as Record<string, any> | null)?.settings as Record<string, unknown> | undefined)?.expiryWarnDays;
@@ -146,6 +192,7 @@ test(`A${run}: dos dispositivos, B desconectado con el estado anterior → offse
   const weightsBefore = await weightRows();
   try {
     await gotoSettings(page);
+    await seedInventory(page, a, user.id);
     const before = await localState(page);
     const invBefore = (before.inventory ?? []).length;
     await context.setOffline(true);
@@ -188,10 +235,36 @@ test(`A${run}: dos dispositivos, B desconectado con el estado anterior → offse
     const prof = await a.from("user_profiles").select("weight_kg, goal, age").eq("user_id", user.id).single();
     expect({ w: Number(prof.data?.weight_kg), g: prof.data?.goal, age: prof.data?.age }).toEqual({ w: 80, g: "fat_loss", age: 32 });
     expect((local.inventory ?? []).length).toBe(invBefore);
+    const beforeReload = await snapshotBoth(page, a, user.id);
     await page.reload(); // tras recargar sigue igual (el servidor es la fuente)
     await expect.poll(async () => ((await localState(page)).profile?.adaptiveKcalOffsetKcal), { timeout: 60_000 }).toBe(-100);
-    expect(setting(await localState(page))).toBe(edited);
-  } finally { await deleteQaUser(user); }
+    await expect(page.locator('input[type="range"]').first()).toBeVisible();
+    // La lectura que antes se afirmaba directamente. Se registra y se sigue observando hasta que la sincronización
+    // termine, para distinguir una lectura adelantada de un retroceso real del dato o de una fila duplicada.
+    const after = [await snapshotBoth(page, a, user.id)];
+    const reloadedAt = Date.now();
+    let stableSince = Date.now();
+    while (Date.now() - reloadedAt < 60_000) {
+      await page.waitForTimeout(250);
+      const next = await snapshotBoth(page, a, user.id);
+      if (JSON.stringify(next) !== JSON.stringify(after[after.length - 1])) { after.push(next); stableSince = Date.now(); }
+      if (next.badge === "Guardado" && next.device.pending === null && Date.now() - stableSince > 4_000 && Date.now() - reloadedAt > 8_000) break;
+    }
+    const last = after[after.length - 1];
+    idsEvidence.push({
+      run: `A${run}`, edited, antesDeRecargar: beforeReload, trasRecargar: after,
+      lecturaTempranaDesfasada: after[0].device.setting !== edited,
+    });
+    // Ninguna foto puede mostrar la base retrocedida ni filas de inventario de más o de menos.
+    for (const s of [beforeReload, ...after]) {
+      expect(s.server.setting).toBe(edited);
+      expect(s.server.inventory).toEqual(beforeReload.server.inventory);
+      expect(new Set(s.server.goalDates).size).toBe(s.server.goalDates.length);
+    }
+    expect(beforeReload.server.inventory).toHaveLength(2);
+    expect(beforeReload.device.inventory).toEqual(beforeReload.server.inventory);
+    expect(last.device.inventory).toEqual(beforeReload.server.inventory);
+    expect({ device: last.device.setting, screen: last.screen, server: last.server.setting }).toEqual({ device: edited, screen: edited, server: edited });  } finally { await deleteQaUser(user); }
 });
 
 test("B: edición legítima mientras la lectura de la sincronización está en vuelo → se conserva y solo cambia lo que corresponde", async ({ page }) => {

@@ -30,7 +30,7 @@ concurrency:
 jobs:
   stack:
     runs-on: ubuntu-latest
-    timeout-minutes: 35
+    timeout-minutes: 55
     steps:
       - uses: actions/checkout@v4
 
@@ -75,22 +75,48 @@ jobs:
           docker ps --format '{{.Image}}' | sort
           } | tee "$RUNNER_TEMP/env-evidence.txt"
 
-      - name: Instalar Chromium
+      # La instalación del navegador es infraestructura, no un resultado de las pruebas: reintenta, y si no lo
+      # consigue lo dice como tal y NINGUNA suite se ejecuta.
+      - name: Instalar Chromium (infraestructura)
         id: chromium
         working-directory: apps/web
-        timeout-minutes: 8
-        run: npx playwright install --with-deps chromium
+        timeout-minutes: 16
+        run: |
+          for attempt in 1 2 3; do
+            if timeout 300 npx playwright install --with-deps chromium; then
+              echo "::notice title=Infra - Chromium::instalado en el intento $attempt"
+              exit 0
+            fi
+            echo "::warning title=Infra - Chromium::el intento $attempt no terminó"
+          done
+          echo "::error title=Infra - Chromium::no instalado tras 3 intentos; las pruebas NO se han ejecutado"
+          exit 1
 
       - name: Validación C0 (API + navegador)
+        id: c0
         working-directory: apps/web
         timeout-minutes: 20
         run: npx playwright test -c playwright.stack.config.ts
 
-      - name: Nutrition V4 QA (build con NEXT_PUBLIC_NUTRITION_V4_QA=1)
+      - name: A1-A3 repetidas (tres veces cada una)
+        id: a_repeat
+        if: ${{ !cancelled() && steps.chromium.outcome == 'success' }}
+        working-directory: apps/web
+        timeout-minutes: 15
+        env:
+          STACK_PASS: "-repeat"
+        run: npx playwright test -c playwright.stack.config.ts browser.stack.ts --grep "A[123]:" --repeat-each=3 --output=test-results-repeat
+
+      - name: Nutrition V4 QA, cuatro casos dos veces (build con NEXT_PUBLIC_NUTRITION_V4_QA=1)
+        id: v4
         if: ${{ !cancelled() && steps.chromium.outcome == 'success' }}
         working-directory: apps/web
         timeout-minutes: 12
-        run: npx playwright test -c playwright.v4.config.ts
+        run: npx playwright test -c playwright.v4.config.ts --repeat-each=2
+
+      - name: Resumen (infraestructura y pruebas por separado)
+        if: ${{ !cancelled() }}
+        run: echo "::notice title=Stack - resumen::infra chromium=${{ steps.chromium.outcome }} | pruebas c0=${{ steps.c0.outcome }} a_repetidas=${{ steps.a_repeat.outcome }} v4=${{ steps.v4.outcome }}"
 
       - name: Evidencia como anotaciones (visibles sin descargar artefactos; sin secretos)
         if: ${{ !cancelled() }}
@@ -98,7 +124,7 @@ jobs:
         run: |
           echo "::notice title=C0 stack - entorno::$(cat "$RUNNER_TEMP/env-evidence.txt" | sed -z 's/\n/ | /g')"
           echo "::notice title=C0 stack - versiones::$(supabase --version) | node $(node --version) | supabase-js $(node -p "require('@supabase/supabase-js/package.json').version") | playwright $(node -p "require('@playwright/test/package.json').version")"
-          for f in stack-evidence/api.json stack-evidence/browser.json stack-evidence/comparison.json stack-evidence/food-log-sync-*.json stack-evidence/weighed-meal.json stack-evidence/nutrition-v4.json; do
+          for f in stack-evidence/api.json stack-evidence/browser.json stack-evidence/comparison.json stack-evidence/food-log-sync-*.json stack-evidence/weighed-meal.json stack-evidence/nutrition-v4.json stack-evidence/a3-ids*.json; do
             [ -f "$f" ] && echo "::notice title=C0 evidencia $(basename $f)::$(jq -c . "$f")"
           done
           exit 0
@@ -114,6 +140,7 @@ jobs:
             apps/web/test-results/
             apps/web/playwright-v4-report/
             apps/web/test-results-v4/
+            apps/web/test-results-repeat/
           retention-days: 14
 
       - name: Limpiar el stack
