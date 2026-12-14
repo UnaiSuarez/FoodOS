@@ -1,6 +1,7 @@
 "use client";
 
 import { useMemo, useState } from "react";
+import { flushSync } from "react-dom";
 import type { InventoryItem } from "@foodos/types";
 import { actions, macrosForQuantity, useFoodOS, type ConsumeInventoryResult } from "@/lib/state";
 import { intentGuard, runGuardedIntentResult } from "@/lib/intent-guard";
@@ -75,7 +76,14 @@ export function ConsumeModal({ item, onClose }: { item: InventoryItem; onClose: 
       intentGuard,
       intentId,
       () => {
-        const mutateApplied = mutate((draft) => { result = actions.consumeInventoryItem(draft, item.id, input); });
+        // flushSync: el actualizador de mutate() es un setState y React puede
+        // aplazarlo (p. ej. con otra actualización en cola). Sin forzarlo, el
+        // resultado aún no existiría al leerlo: el consumo, ya encolado, se
+        // daría por fallido y un segundo intento lo duplicaría.
+        let mutateApplied = false;
+        flushSync(() => {
+          mutateApplied = mutate((draft) => { result = actions.consumeInventoryItem(draft, item.id, input); });
+        });
         // §20.6 — mutate() puede no haber ejecutado el updater en absoluto
         // (gate de hidratación cerrado): sin resultado real, se trata como
         // "no aceptado" para que el guard libere la reclamación y permita
