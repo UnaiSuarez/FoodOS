@@ -1,4 +1,5 @@
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
+import { NUTRITION_V4_CLIENT_MARKER, NUTRITION_V4_QA } from "./nutrition-v4-flag";
 
 // Cliente de Supabase a partir de variables de entorno (.env.local).
 // Si no estan definidas, la app funciona en modo local (localStorage)
@@ -18,6 +19,8 @@ let client: SupabaseClient | null = null;
  * el servidor necesita de él.
  */
 export const PLAN_PROTOCOL_CLIENT_INFO = "foodos-web plan-protocol/1";
+/** Con el build de V4 QA se añade su marcador; sin él la cabecera es exactamente la de siempre. */
+const CLIENT_INFO = NUTRITION_V4_QA ? `${PLAN_PROTOCOL_CLIENT_INFO} ${NUTRITION_V4_CLIENT_MARKER}` : PLAN_PROTOCOL_CLIENT_INFO;
 
 export function hasSupabaseConfig(): boolean {
   return Boolean(url && anonKey && !url.includes("TU-PROYECTO"));
@@ -29,7 +32,7 @@ export function getSupabase(): SupabaseClient | null {
     // detectSessionInUrl:false evita que el cliente auto-consuma el ?code= de PKCE
     // antes de que /auth/callback lo intercambie manualmente.
     auth: { flowType: "pkce", detectSessionInUrl: false },
-    global: { headers: { "X-Client-Info": PLAN_PROTOCOL_CLIENT_INFO } },
+    global: { headers: { "X-Client-Info": CLIENT_INFO } },
   });
   return client;
 }

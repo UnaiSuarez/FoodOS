@@ -21,6 +21,7 @@ import type { AuthChangeEvent, RealtimeChannel, SupabaseClient, User } from "@su
 import { migrateLegacyTrainingActivity, sanitizeRemoteGoalRow } from "./nutrition";
 import * as outbox from "./outbox";
 import { getSupabase } from "./supabase";
+import { NUTRITION_V4_QA, NUTRITION_V4_VERSION } from "./nutrition-v4-flag";
 import { ensureUuid, mealTypeFromTime, todayPlus } from "./utils";
 import { sanitizeFoodLogProvenance } from "./food-log-provenance";
 import { deletionKey, pendingFoodLogDeletes, readConfirmedFoodLogDeletions, rememberConfirmedFoodLogDeletions, withoutDeletions } from "./food-log-deletions";
@@ -87,6 +88,39 @@ export type SyncPushStatus = "syncing" | "saved" | "error";
     `await` — el caller debe IGNORARLO POR COMPLETO (nunca mostrar éxito, ni
     error, ni encadenar ninguna mutación local: lo que se estaba mirando ya
     no existe). */
+export interface NutritionV4Proposal {
+  id: string;
+  status: "pending" | "accepted" | "rejected" | "expired";
+  statusReason: string | null;
+  createdAt: string;
+  expiresAt: string;
+  deltaKcal: number;
+  currentWeeklyKcal: number;
+  proposedWeeklyKcal: number;
+  days: Record<string, { kcal: number; protein: number; carbs: number; fat: number }>;
+  evidence: { reasons?: string[] };
+}
+
+export type NutritionV4ServerState =
+  | { enabled: false }
+  | {
+      enabled: true;
+      revision: number;
+      adjustmentKcal: number;
+      lastDecisionOn: string | null;
+      basisToken: string;
+      basis: import("./nutrition-v4-plan").V4ServerBasis;
+      pending: NutritionV4Proposal | null;
+      lastResolved: NutritionV4Proposal | null;
+    };
+
+export interface NutritionV4Answer { ok: boolean; status?: string; reason?: string | null; replayed?: boolean; created?: boolean }
+
+export type NutritionV4RpcResult =
+  | { kind: "answered"; data: NutritionV4Answer }
+  | { kind: "stale-session" }
+  | { kind: "error"; message: string };
+
 export type RemoteMutationResult<T> =
   | { kind: "ok"; value: T }
   | { kind: "blocked" }
@@ -991,6 +1025,51 @@ class RemoteAdapter {
     }
   }
 
+  // ── Nutrition V4 (QA) ─────────────────────────────────────────────────
+  // Todo pasa por RPC: las tablas V4 son de solo lectura para el cliente.
+
+  /** Estado V4 de la cuenta. `enabled:false` también si el servidor aún no tiene la migración V4. */
+  async readNutritionV4State(): Promise<NutritionV4ServerState> {
+    if (!NUTRITION_V4_QA || !this.client || !this.user) return { enabled: false };
+    const { data, error } = await this.client.rpc("fn_nutrition_v4_state");
+    if (error) {
+      if (error.code === "PGRST202") return { enabled: false };
+      throw new Error(`Nutrition V4: ${error.message}`);
+    }
+    return data as NutritionV4ServerState;
+  }
+
+  private async nutritionV4Rpc(name: string, args: Record<string, unknown>): Promise<NutritionV4RpcResult> {
+    if (!this.userMutationsAllowed) return { kind: "error", message: "Cuenta sincronizándose todavía — inténtalo de nuevo en unos segundos." };
+    if (!this.client || !this.user) return { kind: "error", message: "Sin conexión con el servidor." };
+    const identity = this.captureSessionIdentity()!;
+    try {
+      const { data, error } = await this.client.rpc(name, args);
+      if (this.sessionIdentityChanged(identity)) return { kind: "stale-session" };
+      if (error) return { kind: "error", message: error.message };
+      return { kind: "answered", data: data as NutritionV4Answer };
+    } catch (err) {
+      if (this.sessionIdentityChanged(identity)) return { kind: "stale-session" };
+      return { kind: "error", message: err instanceof Error ? err.message : "Error de red desconocido." };
+    }
+  }
+
+  proposeNutritionV4(p: {
+    basisToken: string; revision: number; deltaKcal: number; currentWeeklyKcal: number; proposedWeeklyKcal: number;
+    days: unknown; evidence: unknown;
+  }): Promise<NutritionV4RpcResult> {
+    return this.nutritionV4Rpc("fn_nutrition_v4_propose", {
+      p_basis_token: p.basisToken, p_base_revision: p.revision, p_delta_kcal: p.deltaKcal,
+      p_current_weekly_kcal: p.currentWeeklyKcal, p_proposed_weekly_kcal: p.proposedWeeklyKcal,
+      p_days: p.days, p_evidence: p.evidence,
+    });
+  }
+
+  /** Idempotente: repetirla tras una respuesta perdida devuelve el mismo resultado sin aplicar dos veces. */
+  resolveNutritionV4(proposalId: string, accept: boolean, goalDate: string): Promise<NutritionV4RpcResult> {
+    return this.nutritionV4Rpc("fn_nutrition_v4_resolve", { p_proposal_id: proposalId, p_accept: accept, p_goal_date: goalDate });
+  }
+
   /**
    * Acepta o rechaza una propuesta de ajuste pendiente a través de
    * fn_accept_nutrition_adjustment (RPC transaccional — ver
@@ -1646,6 +1725,11 @@ class RemoteAdapter {
     const almacenNameById = Object.fromEntries(
       Object.entries(this.almacenIdByName).map(([name, id]) => [id, name])
     );
+
+    if (NUTRITION_V4_QA) {
+      const v4 = await this.readNutritionV4State();
+      state.nutritionV4 = v4.enabled ? { revision: v4.revision, adjustmentKcal: v4.adjustmentKcal, lastDecisionOn: v4.lastDecisionOn } : null;
+    }
 
     if (profileRes.data) {
       const p = profileRes.data;
@@ -2372,6 +2456,10 @@ class RemoteAdapter {
           // coincide con el offset que él tiene; si no, lo conserva y registra un conflicto. Solo se
           // envía cuando el servidor lo soporta (columna inexistente en un servidor anterior).
           ...(planProtected ? { basis_offset_kcal: sanitizePlanOffset(state.profile?.adaptiveKcalOffsetKcal) ?? 0 } : {}),
+          // V4: revisión con la que se calculó; una sesión obsoleta es rechazada por el servidor.
+          ...(NUTRITION_V4_QA && state.nutritionV4 && todayGoalEntry.calculationVersion === NUTRITION_V4_VERSION
+            ? { v4_revision: state.nutritionV4.revision }
+            : {}),
         },
         { onConflict: "user_id,goal_date" }
       );

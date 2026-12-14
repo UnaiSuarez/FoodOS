@@ -21,6 +21,8 @@ import { DEMO_RECIPES } from "./recipes";
 import { getMascot } from "./mascots";
 import { applyEngineVersionTransition, calcDailyTargets, classifyDayAdherence, getAdherenceStreakFromStatuses, isGymDay, monthlyAmountOf, NUTRITION_ENGINE_VERSION, sanitizeNutritionGoalsLedger, weeklyCycle } from "./nutrition";
 import { findExactFood } from "./food-db";
+import { NUTRITION_V4_QA, NUTRITION_V4_VERSION } from "./nutrition-v4-flag";
+import { plannedTargets } from "./nutrition-v4-plan";
 import { deletionKey, trackFoodLogDeletions, withoutDeletions } from "./food-log-deletions";
 import { hasAtMostTwoDecimals } from "./pg-numeric";
 import { handlePlanReadback, newPlanReconcileBudget, planOutcomeAck, sanitizeProfilePlanFields, type PlanReconcileBudget } from "./plan-state";
@@ -172,11 +174,13 @@ export function normalizeState(state: FoodOSState): FoodOSState {
     // localStorage antiguo o de un pull anterior no se propagan: pasan a «sin valor». Misma política
     // temporal que el servidor; usa el reloj REAL (nunca debugDate).
     sanitizeProfilePlanFields(next.profile, todayPlus(0));
+    // Un estado guardado por un build con V4 QA no activa nada en un build sin él.
+    if (!NUTRITION_V4_QA && next.nutritionV4) next.nutritionV4 = null;
 
     const transitioned = applyEngineVersionTransition(next.profile, getToday(next));
     if (transitioned) next.profile = transitioned;
 
-    const targets = calcDailyTargets(next.profile, isGymDay(next.profile, stateDate(next)), next.macroPreference);
+    const targets = plannedTargets(next, next.profile, getToday(next), next.macroPreference);
     next.nutrition = {
       kcal: targets.kcal,
       protein: targets.protein,
@@ -213,7 +217,7 @@ export function recordTodayNutritionGoal(
 ): FoodOSState {
   if (!state.profile) return state;
   const dateKey = getToday(state);
-  const targets = calcDailyTargets(state.profile, isGymDay(state.profile, stateDate(state)), state.macroPreference);
+  const targets = plannedTargets(state, state.profile, dateKey, state.macroPreference);
   const existing = state.nutritionGoalsHistory[dateKey];
   const sameAsExisting =
     existing &&
@@ -221,13 +225,15 @@ export function recordTodayNutritionGoal(
     existing.protein === targets.protein &&
     existing.carbs === targets.carbs &&
     existing.fat === targets.fat &&
-    existing.mode === state.profile.goal;
+    existing.mode === state.profile.goal &&
+    // Solo V4 distingue por versión: al habilitar o deshabilitar, la entrada de hoy cambia de dueño.
+    (existing.calculationVersion === NUTRITION_V4_VERSION) === (targets.calculationVersion === NUTRITION_V4_VERSION);
   if (sameAsExisting) return state;
 
   const entry = {
     kcal: targets.kcal, protein: targets.protein, carbs: targets.carbs, fat: targets.fat,
     mode: state.profile.goal,
-    calculationVersion: NUTRITION_ENGINE_VERSION,
+    calculationVersion: targets.calculationVersion,
     recordedAt: now(),
   };
   return { ...state, nutritionGoalsHistory: { ...state.nutritionGoalsHistory, [dateKey]: entry } };
@@ -1595,7 +1601,7 @@ export function FoodOSProvider({ children }: { children: ReactNode }) {
       if (fn(draft) === false) return current; // sin cambios: ni outbox ni push
       // Si hay perfil, los objetivos del dia siempre derivan de el.
       if (draft.profile) {
-        const targets = calcDailyTargets(draft.profile, isGymDay(draft.profile, stateDate(draft)), draft.macroPreference);
+        const targets = plannedTargets(draft, draft.profile, getToday(draft), draft.macroPreference);
         draft.nutrition = {
           kcal: targets.kcal,
           protein: targets.protein,
@@ -2477,7 +2483,7 @@ export function generateWeeklyPlan(state: FoodOSState): WeeklyDayPlan[] {
     const date = dateOffset(planBase, i);
     const dayOfWeek = new Date(date + "T12:00:00").getDay();
     const isGym = state.profile!.gymDays.includes(dayOfWeek);
-    const targets = calcDailyTargets(state.profile!, isGym, state.macroPreference);
+    const targets = plannedTargets(state, state.profile!, date, state.macroPreference);
 
     const breakfast = pick(targets.kcal * 0.25, i, []);
     const lunch = pick(targets.kcal * 0.35, i + 1, breakfast ? [breakfast.id] : []);

@@ -43,10 +43,10 @@ describe("frontera apps/web → motores: gateway de revisión de solo lectura", 
     expect(source.statements.some((s) => ts.isExportDeclaration(s) || ts.isExportAssignment(s))).toBe(false);
   });
 
-  it("solo el orquestador de la comparación consume el gateway", () => {
+  it("solo el orquestador de la comparación y el plan V4 (QA) consumen el gateway", () => {
     const consumers = walkSourceFiles(webSrc)
       .filter((f) => !f.endsWith("nutrition-v4-review-gateway.ts") && /from\s+["'][^"']*nutrition-v4-review-gateway["']/.test(readFileSync(f, "utf-8")))
       .map((f) => f.replace(/\\/g, "/").split("apps/web/src/")[1]);
-    expect(consumers).toEqual(["lib/nutrition-v4-comparison.ts"]);
+    expect(consumers.sort()).toEqual(["lib/nutrition-v4-comparison.ts", "lib/nutrition-v4-plan.ts"]);
   });
 });

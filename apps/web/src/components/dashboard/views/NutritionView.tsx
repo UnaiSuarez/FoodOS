@@ -63,6 +63,8 @@ import {
   weeklyCycle,
 } from "@/lib/nutrition";
 import { remote } from "@/lib/data-layer";
+import { plannedTargets, v4WeekPlan } from "@/lib/nutrition-v4-plan";
+import { NutritionV4ProposalPanel } from "@/components/dashboard/NutritionV4ProposalPanel";
 import { dateFromKey, dateOffset, eur } from "@/lib/utils";
 
 const WEEKDAYS: Array<{ value: number; label: string }> = [
@@ -181,8 +183,14 @@ export function NutritionView() {
           </TabPanel>
 
           <TabPanel id="adaptativo" activeId={tab} idPrefix="nutrition">
-            <AdaptiveTdeePanel />
-            <AdjustmentProposalPanel />
+            {state.nutritionV4 ? (
+              <NutritionV4ProposalPanel />
+            ) : (
+              <>
+                <AdaptiveTdeePanel />
+                <AdjustmentProposalPanel />
+              </>
+            )}
           </TabPanel>
         </>
       )}
@@ -2051,8 +2059,13 @@ function ProfileSummary({ onEdit }: { onEdit: () => void }) {
   const { tmb, tdee } = calcSummary(profile);
   const activeDate = dateFromKey(getToday(state));
   const gymToday = isGymDay(profile, activeDate);
-  const today = calcDailyTargets(profile, gymToday, state.macroPreference);
-  const cycle = weeklyCycle(profile, state.macroPreference);
+  const today = plannedTargets(state, profile, getToday(state), state.macroPreference);
+  const v4 = state.nutritionV4 ? v4WeekPlan(profile, state.nutritionV4.adjustmentKcal, getToday(state)) : null;
+  // weeklyCycle() va de lunes a domingo, igual que las claves 1..7 de V4.
+  const cycle = weeklyCycle(profile, state.macroPreference).map((c, i) => {
+    const day = v4?.days?.[String(i + 1)];
+    return day ? { day: c.day, targets: { ...day, dayType: c.targets.dayType } } : c;
+  });
   const protRange = calcProteinRange(profile);
   const warnMuscle = shouldWarnMuscleGain(profile);
   const safety = evaluateNutritionSafety({ targetKcal: today.kcal, estimatedTdeeKcal: tdee, restingEnergyKcal: tmb });
@@ -2182,10 +2195,14 @@ function ProfileSummary({ onEdit }: { onEdit: () => void }) {
             el TDEE real) — nunca un texto fijo que pueda afirmar superávit
             cuando el número real es un déficit. Se muestra para todos los
             objetivos, no solo recomp. */}
-        <p className="cycle-note">{cycleExplanation}</p>
+        <p className="cycle-note" data-testid="cycle-note">
+          {!v4 ? cycleExplanation
+            : v4.days ? `Objetivos calculados por Nutrition V4 (QA): ${v4.weeklyKcal} kcal esta semana.`
+            : "Nutrition V4 (QA) no puede generar un plan seguro con este perfil: se muestran las cifras V3.1."}
+        </p>
       </div>
 
-      <details className="calorie-breakdown-details">
+      {!v4?.days && <details className="calorie-breakdown-details">
         <summary>¿Por qué estas calorías?</summary>
         <ul className="calorie-breakdown-list">
           <li>Metabolismo basal en reposo: <strong>{calorieBreakdown.restingEnergyKcal} kcal</strong></li>
@@ -2208,7 +2225,7 @@ function ProfileSummary({ onEdit }: { onEdit: () => void }) {
           rendimiento y recuperación — no una devolución automática de todo lo "quemado" en la
           sesión.
         </p>
-      </details>
+      </details>}
 
       {(profile.allergies.length > 0 || profile.excludedFoods.length > 0) && (
         <div className="meta-row">

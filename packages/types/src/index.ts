@@ -1101,7 +1101,16 @@ export interface WorkoutSession {
 }
 
 /** Estado completo de la app. Se persiste en localStorage y se sincroniza con Supabase. */
+/** Cuenta con Nutrition V4 (QA) según el servidor. Su ajuste es independiente del offset V3.1. */
+export interface NutritionV4Account {
+  revision: number;
+  adjustmentKcal: number;
+  lastDecisionOn: string | null;
+}
+
 export interface FoodOSState {
+  /** Solo lo rellena la hidratación remota; ausente/null = la cuenta usa V3.1. */
+  nutritionV4?: NutritionV4Account | null;
   inventory: InventoryItem[];
   cart: CartItem[];
   expenses: Movement[];
