@@ -5,7 +5,7 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, ci/nutrition-v4-qa-probe]
   pull_request:
 
 jobs:

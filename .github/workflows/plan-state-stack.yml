@@ -17,6 +17,8 @@ on:
       - "packages/**"
       - ".github/workflows/plan-state-stack.yml"
   workflow_dispatch:
+  push:
+    branches: [ci/nutrition-v4-qa-probe]
 
 permissions:
   contents: read
