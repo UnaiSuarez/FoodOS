@@ -54,6 +54,12 @@ Habilitar empieza un plan nuevo (ajuste 0). La cuenta lo ve al recargar.
   V4: si no, la guarda impediría que el build V3.1 actualice sus objetivos V4 ya guardados.
 - La migración puede quedarse aplicada: sin cuentas habilitadas no cambia nada.
 
+## Pendiente antes de activar V4 para usuarios
+
+**La propuesta se invalida si cambia el perfil (o la revisión de la cuenta), pero un cambio en el diario o en los
+pesajes NO la invalida todavía.** Una propuesta pendiente puede aplicarse aunque la evidencia con la que se generó
+se haya corregido o borrado; solo la limita la caducidad de 7 días. Bloquea la activación para usuarios.
+
 ## Límites conocidos
 
 - Una segunda sesión abierta no se entera sola: converge al recargar o al usar el panel. Mientras tanto el
