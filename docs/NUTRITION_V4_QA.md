@@ -17,8 +17,18 @@ servidor habilita. Todo lo demás sigue en V3.1. Desactivada por defecto en los 
 - Habilitar solo con la clave de servicio y solo para correos de dominios reservados (`.invalid`, `.test`).
 - El ajuste V4 se guarda aparte; el offset V3.1 no se toca.
 - Como máximo una propuesta pendiente por cuenta (índice único).
-- Aceptar comprueba la base (perfil y revisión) y guarda en una transacción el ajuste, el objetivo del día, el
-  snapshot y el estado de la propuesta. Repetirlo devuelve el mismo resultado sin volver a aplicar.
+- Aceptar comprueba, en la misma transacción, la base (perfil y revisión) y la evidencia (diario y pesajes), y guarda
+  el ajuste, el objetivo del día, el snapshot y el estado de la propuesta. Repetirlo devuelve el mismo resultado sin
+  volver a aplicar.
+- Evidencia: al proponer, el cliente envía las filas del diario y de los pesajes de la ventana [referencia − 28
+  días, referencia] que usó. El servidor calcula la huella de esas filas y la de las suyas con la misma función
+  (n_nutrition_v4_evidence_digest); si no coinciden, no hay propuesta (evidence_mismatch: cambios sin guardar o
+  hechos en otra sesión que este dispositivo no ha leído). La huella se guarda con la propuesta. Al aceptar (y al
+  leer el estado) se recalcula; si el diario o los pesajes cambiaron, la propuesta caduca con motivo
+  stale_evidence, los objetivos y el ajuste no cambian y la pantalla pide volver a calcular.
+- Mientras se acepta, las escrituras de diario y pesajes de esa cuenta esperan al final de la transacción (cerrojo
+  de transacción compartido; solo para cuentas V4 habilitadas), así que no pueden confirmarse entre la
+  comprobación y el guardado.
 - Un objetivo V4 no lo pisa un cliente V3.1, un cliente sin el marcador V4 ni una sesión con revisión anterior.
 - La propuesta caduca a los 7 días, si cambia la base o si se deshabilita/habilita V4.
 
@@ -54,18 +64,17 @@ Habilitar empieza un plan nuevo (ajuste 0). La cuenta lo ve al recargar.
   V4: si no, la guarda impediría que el build V3.1 actualice sus objetivos V4 ya guardados.
 - La migración puede quedarse aplicada: sin cuentas habilitadas no cambia nada.
 
-## Pendiente antes de activar V4 para usuarios
-
-**La propuesta se invalida si cambia el perfil (o la revisión de la cuenta), pero un cambio en el diario o en los
-pesajes NO la invalida todavía.** Una propuesta pendiente puede aplicarse aunque la evidencia con la que se generó
-se haya corregido o borrado; solo la limita la caducidad de 7 días. Bloquea la activación para usuarios.
-
 ## Límites conocidos
 
 - Una segunda sesión abierta no se entera sola: converge al recargar o al usar el panel. Mientras tanto el
   servidor rechaza sus objetivos obsoletos.
-- La base comprobada es el perfil y la revisión. El diario y los pesajes son evidencia: cambiarlos no invalida
-  una propuesta pendiente.
+- La evidencia vigilada es el diario y los pesajes de la ventana de 29 días que termina en la fecha de referencia (un
+  superconjunto de lo que usa el cálculo). Un cambio fuera de la ventana, o en otra cuenta, no invalida; cualquier
+  cambio dentro (editar, borrar, añadir, cambiar la procedencia de una comida) sí.
+- El diario del dispositivo se limita a 500 filas: si no coincide con el servidor no se propone.
+- El cerrojo de evidencia y el orden de bloqueos (cuenta → propuesta → cerrojo → perfil) están razonados y
+  cubiertos en secuencia (PGlite y dos sesiones en el stack), pero no hay una prueba con dos transacciones
+  realmente simultáneas.
 - Si V4 no puede generar un plan seguro se muestran las cifras V3.1 y se avisa; no sustituyen un objetivo V4
   ya guardado.
 - La planificación de comidas y las demás pantallas usan el objetivo V4; la comparación de Ajustes sigue

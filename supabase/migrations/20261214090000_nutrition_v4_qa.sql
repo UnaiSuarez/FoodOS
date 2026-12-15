@@ -48,6 +48,9 @@ create table if not exists public.nutrition_v4_proposals (
   -- Objetivo propuesto por día ISO de la semana ('1' = lunes … '7' = domingo): {kcal,protein,carbs,fat}
   days jsonb not null,
   evidence jsonb not null default '{}'::jsonb,
+  -- Diario y pesajes con los que se calculó: huella de la ventana [referencia - 28 días, referencia].
+  evidence_reference date not null,
+  evidence_digest text not null,
   applied_goal_date date,
   snapshot_id uuid references public.nutrition_calculation_snapshots(id) on delete set null
 );
@@ -109,8 +112,8 @@ grant execute on function public.fn_nutrition_v4_set_enabled(uuid, boolean) to s
 
 -- ── 3. Base del cálculo ───────────────────────────────────────────────────────
 -- Lo que entra en la estrategia V4. Si cambia cualquiera de estos campos, una propuesta queda obsoleta.
--- El diario y los pesajes son la EVIDENCIA, no la base: registrar una comida no invalida la propuesta
--- (la caducidad limita su antigüedad).
+-- El diario y los pesajes son la EVIDENCIA y se vigilan aparte (sección 3b): su huella se guarda con la
+-- propuesta y se vuelve a comprobar al aceptar.
 create or replace function public.fn_nutrition_v4_basis(p_user uuid)
 returns jsonb language sql stable set search_path = public, pg_temp
 as $fn$
@@ -124,6 +127,73 @@ as $fn$
 $fn$;
 revoke all on function public.fn_nutrition_v4_basis(uuid) from public, anon;
 grant execute on function public.fn_nutrition_v4_basis(uuid) to authenticated, service_role;
+
+-- ── 3b. Evidencia: diario y pesajes ───────────────────────────────────────────
+-- Huella de las filas que usó el cliente. Se calcula con la MISMA función sobre lo que envía el cliente y
+-- sobre las tablas, de modo que la comparación no depende del formato. Cada fila del diario: id, d (fecha),
+-- kcal, protein, carbs, fat, source, prov (procedencia: nutrientStatus, foodStateConfidence,
+-- quantityConfidence, synthetic). Cada pesaje: d, kg. Cifras redondeadas a la precisión de la columna.
+create or replace function public.fn_nutrition_v4_evidence_digest(p_food jsonb, p_weights jsonb)
+returns text language sql immutable set search_path = public, pg_temp
+as $fn$
+  select md5(
+    coalesce((
+      select string_agg(concat_ws('~',
+        lower(r.id), r.d,
+        trim_scale(round(coalesce(r.kcal, 0), 2))::text, trim_scale(round(coalesce(r.protein, 0), 2))::text,
+        trim_scale(round(coalesce(r.carbs, 0), 2))::text, trim_scale(round(coalesce(r.fat, 0), 2))::text,
+        case when lower(r.source) in ('recipe', 'inventory') then lower(r.source) else 'manual' end,
+        jsonb_strip_nulls(jsonb_build_object(
+          'nutrientStatus', r.prov -> 'nutrientStatus', 'foodStateConfidence', r.prov -> 'foodStateConfidence',
+          'quantityConfidence', r.prov -> 'quantityConfidence', 'synthetic', r.prov -> 'synthetic'))::text),
+        '|' order by lower(r.id))
+      from jsonb_to_recordset(coalesce(p_food, '[]'::jsonb))
+        as r(id text, d text, kcal numeric, protein numeric, carbs numeric, fat numeric, source text, prov jsonb)
+    ), '')
+    || '#' ||
+    coalesce((
+      select string_agg(concat_ws('~', w.d, trim_scale(round(w.kg, 1))::text), '|' order by w.d)
+      from jsonb_to_recordset(coalesce(p_weights, '[]'::jsonb)) as w(d text, kg numeric)
+    ), ''));
+$fn$;
+revoke all on function public.fn_nutrition_v4_evidence_digest(jsonb, jsonb) from public, anon, authenticated;
+
+-- La misma huella calculada sobre las tablas, para la ventana de 29 días que termina en p_reference.
+create or replace function public.fn_nutrition_v4_evidence_digest_db(p_user uuid, p_reference date)
+returns text language sql stable security definer set search_path = public, pg_temp
+as $fn$
+  select public.fn_nutrition_v4_evidence_digest(
+    (select coalesce(jsonb_agg(jsonb_build_object('id', f.id, 'd', f.log_date, 'kcal', f.kcal, 'protein', f.protein_g,
+        'carbs', f.carbs_g, 'fat', f.fat_g, 'source', f.source, 'prov', f.client_meta)), '[]'::jsonb)
+       from public.food_log f where f.user_id = p_user and f.log_date between p_reference - 28 and p_reference),
+    (select coalesce(jsonb_agg(jsonb_build_object('d', w.log_date, 'kg', w.kg)), '[]'::jsonb)
+       from public.weight_log w where w.user_id = p_user and w.log_date between p_reference - 28 and p_reference));
+$fn$;
+revoke all on function public.fn_nutrition_v4_evidence_digest_db(uuid, date) from public, anon, authenticated;
+
+-- Mientras una aceptación comprueba la huella y guarda, ninguna escritura del diario o los pesajes de esa
+-- cuenta puede confirmarse en medio: ambas toman el mismo cerrojo de transacción. Solo cuentas V4 habilitadas.
+create or replace function public.fn_nutrition_v4_evidence_lock()
+returns trigger language plpgsql security definer set search_path = public, pg_temp
+as $fn$
+declare
+  v_user uuid := case when TG_OP = 'DELETE' then OLD.user_id else NEW.user_id end;
+begin
+  if exists (select 1 from public.nutrition_v4_accounts where user_id = v_user and enabled) then
+    perform pg_advisory_xact_lock(hashtextextended('nutrition_v4_evidence:' || v_user::text, 0));
+  end if;
+  if TG_OP = 'DELETE' then
+    return OLD;
+  end if;
+  return NEW;
+end;
+$fn$;
+drop trigger if exists trg_nutrition_v4_evidence_lock on public.food_log;
+create trigger trg_nutrition_v4_evidence_lock before insert or update or delete on public.food_log
+  for each row execute function public.fn_nutrition_v4_evidence_lock();
+drop trigger if exists trg_nutrition_v4_evidence_lock on public.weight_log;
+create trigger trg_nutrition_v4_evidence_lock before insert or update or delete on public.weight_log
+  for each row execute function public.fn_nutrition_v4_evidence_lock();
 
 -- Objetivo por día bien formado (lo único que el servidor puede comprobar del cálculo del cliente).
 create or replace function public.fn_nutrition_v4_valid_days(p_days jsonb, p_weekly integer)
@@ -166,7 +236,8 @@ as $fn$
     'proposedWeeklyKcal', p.proposed_weekly_kcal, 'days', p.days, 'evidence', p.evidence);
 $fn$;
 
--- Caduca la propuesta pendiente si venció o si su base ya no está vigente. La cuenta debe estar bloqueada.
+-- Caduca la propuesta pendiente si venció, si su base ya no está vigente o si el diario o los pesajes con los
+-- que se calculó cambiaron. La cuenta debe estar bloqueada.
 create or replace function public.fn_nutrition_v4_expire_pending(p_user uuid)
 returns void language plpgsql security definer set search_path = public, pg_temp
 as $fn$
@@ -178,10 +249,14 @@ begin
   v_token := md5(coalesce(public.fn_nutrition_v4_basis(p_user)::text, ''));
   update public.nutrition_v4_proposals set
     status = 'expired',
-    status_reason = case when expires_at <= now() then 'time' else 'stale_basis' end,
+    status_reason = case
+      when expires_at <= now() then 'time'
+      when base_revision <> v_revision or basis_token <> v_token then 'stale_basis'
+      else 'stale_evidence' end,
     resolved_at = now()
   where user_id = p_user and status = 'pending'
-    and (expires_at <= now() or base_revision <> v_revision or basis_token <> v_token);
+    and (expires_at <= now() or base_revision <> v_revision or basis_token <> v_token
+         or evidence_digest <> public.fn_nutrition_v4_evidence_digest_db(p_user, evidence_reference));
 end;
 $fn$;
 revoke all on function public.fn_nutrition_v4_expire_pending(uuid) from public, anon, authenticated;
@@ -231,13 +306,17 @@ create or replace function public.fn_nutrition_v4_propose(
   p_current_weekly_kcal integer,
   p_proposed_weekly_kcal integer,
   p_days jsonb,
-  p_evidence jsonb default '{}'::jsonb
+  p_evidence jsonb,
+  p_reference date,
+  p_food jsonb,
+  p_weights jsonb
 ) returns jsonb language plpgsql security definer set search_path = public, pg_temp
 as $fn$
 declare
   v_uid uuid := auth.uid();
   v_account public.nutrition_v4_accounts%rowtype;
   v_proposal public.nutrition_v4_proposals%rowtype;
+  v_digest text;
 begin
   if v_uid is null then
     raise exception 'NOT_AUTHENTICATED';
@@ -263,18 +342,30 @@ begin
      or p_proposed_weekly_kcal - p_current_weekly_kcal is distinct from 7 * p_delta_kcal then
     raise exception 'INVALID_PROPOSAL';
   end if;
+  if p_reference is null or jsonb_typeof(p_food) is distinct from 'array' or jsonb_typeof(p_weights) is distinct from 'array'
+     or jsonb_array_length(p_food) > 5000 or jsonb_array_length(p_weights) > 100 then
+    raise exception 'INVALID_PROPOSAL';
+  end if;
+
+  -- Lo que el cliente usó debe ser exactamente lo que hay guardado: si no, su cálculo ya no es el de la cuenta
+  -- (cambios sin sincronizar, o hechos en otra sesión que este dispositivo aún no ha leído).
+  v_digest := public.fn_nutrition_v4_evidence_digest(p_food, p_weights);
+  if v_digest is distinct from public.fn_nutrition_v4_evidence_digest_db(v_uid, p_reference) then
+    return jsonb_build_object('ok', false, 'status', 'evidence_mismatch');
+  end if;
 
   insert into public.nutrition_v4_proposals (
-    user_id, base_revision, basis_token, delta_kcal, current_weekly_kcal, proposed_weekly_kcal, days, evidence
+    user_id, base_revision, basis_token, delta_kcal, current_weekly_kcal, proposed_weekly_kcal, days, evidence,
+    evidence_reference, evidence_digest
   ) values (
     v_uid, v_account.revision, p_basis_token, p_delta_kcal, p_current_weekly_kcal, p_proposed_weekly_kcal,
-    p_days, coalesce(p_evidence, '{}'::jsonb)
+    p_days, coalesce(p_evidence, '{}'::jsonb), p_reference, v_digest
   ) returning * into v_proposal;
   return jsonb_build_object('ok', true, 'created', true, 'proposal', public.fn_nutrition_v4_proposal_json(v_proposal));
 end;
 $fn$;
-revoke all on function public.fn_nutrition_v4_propose(text, integer, integer, integer, integer, jsonb, jsonb) from public, anon;
-grant execute on function public.fn_nutrition_v4_propose(text, integer, integer, integer, integer, jsonb, jsonb) to authenticated;
+revoke all on function public.fn_nutrition_v4_propose(text, integer, integer, integer, integer, jsonb, jsonb, date, jsonb, jsonb) from public, anon;
+grant execute on function public.fn_nutrition_v4_propose(text, integer, integer, integer, integer, jsonb, jsonb, date, jsonb, jsonb) to authenticated;
 
 -- ── 6. Resolver (aceptar/rechazar), idempotente ───────────────────────────────
 create or replace function public.fn_nutrition_v4_resolve(
@@ -315,6 +406,9 @@ begin
     raise exception 'V4_NOT_ENABLED';
   end if;
 
+  -- Cerrojo de la evidencia: hasta el final de esta transacción, ninguna escritura del diario o de los pesajes
+  -- de la cuenta se confirma en medio de la comprobación y el guardado (ver fn_nutrition_v4_evidence_lock).
+  perform pg_advisory_xact_lock(hashtextextended('nutrition_v4_evidence:' || v_uid::text, 0));
   -- El perfil se bloquea antes de comprobar la base: no puede cambiar entre la comprobación y el guardado.
   select * into v_profile from public.user_profiles where user_id = v_uid for update;
   perform public.fn_nutrition_v4_expire_pending(v_uid);

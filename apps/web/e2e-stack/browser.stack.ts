@@ -24,7 +24,7 @@ test.afterAll(() => {
   mkdirSync("stack-evidence", { recursive: true });
   const pass = process.env.STACK_PASS ?? "";
   writeFileSync(`stack-evidence/browser${pass}.json`, JSON.stringify({ note: "datos sintéticos; stack local desechable; sin secretos", evidence }, null, 2));
-  writeFileSync(`stack-evidence/a3-ids${pass}.json`, JSON.stringify({ note: "A1-A3: IDs y ajuste en dispositivo y base antes y después de recargar", idsEvidence }, null, 2));
+  writeFileSync(`stack-evidence/a3-ids${pass}-${process.pid}.json`, JSON.stringify({ note: "A1-A3: IDs y ajuste en dispositivo y base antes y después de recargar", idsEvidence }, null, 2));
 });
 
 const READBACK = "**/rest/v1/rpc/fn_plan_state_read";
@@ -264,7 +264,10 @@ test(`A${run}: dos dispositivos, B desconectado con el estado anterior → offse
     expect(beforeReload.server.inventory).toHaveLength(2);
     expect(beforeReload.device.inventory).toEqual(beforeReload.server.inventory);
     expect(last.device.inventory).toEqual(beforeReload.server.inventory);
-    expect({ device: last.device.setting, screen: last.screen, server: last.server.setting }).toEqual({ device: edited, screen: edited, server: edited });  } finally { await deleteQaUser(user); }
+    // Tras recargar la sincronización DEBE terminar: «Guardado» y sin cambios pendientes en el dispositivo.
+    expect({ badge: last.badge, pending: last.device.pending }, "tras recargar no llegó a «Guardado» o quedaron cambios pendientes").toEqual({ badge: "Guardado", pending: null });
+    expect({ device: last.device.setting, screen: last.screen, server: last.server.setting }).toEqual({ device: edited, screen: edited, server: edited });
+  } finally { await deleteQaUser(user); }
 });
 
 test("B: edición legítima mientras la lectura de la sincronización está en vuelo → se conserva y solo cambia lo que corresponde", async ({ page }) => {

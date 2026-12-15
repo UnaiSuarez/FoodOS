@@ -1057,11 +1057,14 @@ class RemoteAdapter {
   proposeNutritionV4(p: {
     basisToken: string; revision: number; deltaKcal: number; currentWeeklyKcal: number; proposedWeeklyKcal: number;
     days: unknown; evidence: unknown;
+    /** Diario y pesajes con los que se calculó (ver v4EvidenceRows): el servidor los compara con lo guardado. */
+    referenceDateKey: string; food: unknown; weights: unknown;
   }): Promise<NutritionV4RpcResult> {
     return this.nutritionV4Rpc("fn_nutrition_v4_propose", {
       p_basis_token: p.basisToken, p_base_revision: p.revision, p_delta_kcal: p.deltaKcal,
       p_current_weekly_kcal: p.currentWeeklyKcal, p_proposed_weekly_kcal: p.proposedWeeklyKcal,
       p_days: p.days, p_evidence: p.evidence,
+      p_reference: p.referenceDateKey, p_food: p.food, p_weights: p.weights,
     });
   }
 

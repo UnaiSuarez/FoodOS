@@ -248,6 +248,69 @@ test("V4-3: propuesta caducada, base obsoleta y rechazo no aplican nada", async 
   } finally { await deleteQaUser(user); }
 });
 
+/**
+ * A genera la propuesta; B (otra sesión de la misma cuenta) cambia una comida o un pesaje; A intenta aceptar:
+ * los objetivos quedan intactos y se pide recalcular. Tras releer, la propuesta recalculada se aplica una vez.
+ */
+async function staleEvidenceCase(page: Page, label: string, key: string, changeInB: (b: SupabaseClient, userId: string) => Promise<void>) {
+  const { user, c: sessionB } = await seed(label, { weights: 29, days: 28 });
+  try {
+    await setEnabled(user, true);
+    await login(page, user); // sesión A
+    await expect.poll(async () => (await todayGoal(sessionB, user.id))?.calculation_version, { timeout: 60_000 }).toBe("nutrition-v4-qa");
+    await generate(page);
+    const [first] = await proposals(sessionB, user.id);
+    const goalBefore = (await todayGoal(sessionB, user.id))!;
+    const accountBefore = await account(sessionB, user.id);
+
+    await changeInB(sessionB, user.id);
+
+    await apply(page).click();
+    await expect(panel(page).getByTestId("v4-last")).toContainText("tu diario o tus pesajes cambiaron", { timeout: 30_000 });
+    await expect(page.getByText(/Vuelve a calcular la propuesta/).first()).toBeVisible({ timeout: 10_000 });
+    await expect(apply(page)).toHaveCount(0);
+    expect(await todayGoal(sessionB, user.id)).toEqual(goalBefore);
+    expect(await account(sessionB, user.id)).toEqual(accountBefore);
+    expect(await acceptedSnapshots(sessionB, user.id)).toBe(0);
+    const afterStale = await proposals(sessionB, user.id);
+    expect(afterStale.map((p) => [p.id, p.status, p.status_reason])).toEqual([[first.id, "expired", "stale_evidence"]]);
+
+    // Recalcular: A relee lo que B cambió y la nueva propuesta se aplica una sola vez (doble pulsación).
+    await page.reload();
+    await openPanel(page);
+    await expect(badge(page)).toHaveText("Guardado", { timeout: 60_000 });
+    await generate(page);
+    const second = (await proposals(sessionB, user.id)).find((p) => p.status === "pending")!;
+    expect(second.id).not.toBe(first.id);
+    await apply(page).dblclick();
+    await expect(panel(page).getByTestId("v4-adjustment")).toHaveText(String(second.delta_kcal > 0 ? `+${second.delta_kcal}` : second.delta_kcal), { timeout: 30_000 });
+    await expect(badge(page)).toHaveText("Guardado", { timeout: 60_000 });
+    expect(await account(sessionB, user.id)).toMatchObject({ adjustment_kcal: second.delta_kcal, revision: accountBefore.revision + 1 });
+    expect(await acceptedSnapshots(sessionB, user.id)).toBe(1);
+    expect((await proposals(sessionB, user.id)).map((p) => `${p.status}:${p.status_reason ?? ""}`)).toEqual(["expired:stale_evidence", "accepted:"]);
+    evidence[key] = {
+      objetivosIntactosTrasIntentoObsoleto: true, propuestaObsoleta: "expired:stale_evidence", ajusteTrasIntento: accountBefore.adjustment_kcal,
+      propuestaRecalculada: "accepted", ajusteAplicado: second.delta_kcal, snapshotsV4: 1,
+    };
+  } finally { await deleteQaUser(user); }
+}
+
+test("V4-5: una comida modificada en B invalida la propuesta de A; recalculada se aplica una sola vez", async ({ page }) => {
+  await staleEvidenceCase(page, "v4e", "V4_5_comida", async (b, userId) => {
+    const row = await b.from("food_log").select("id, kcal").eq("user_id", userId).eq("log_date", day(5)).limit(1);
+    must(row, "comida de B");
+    must(await b.from("food_log").update({ kcal: Number(row.data![0].kcal) - 50 }).eq("id", row.data![0].id), "B edita la comida");
+  });
+});
+
+test("V4-6: un pesaje modificado en B invalida la propuesta de A; recalculada se aplica una sola vez", async ({ page }) => {
+  await staleEvidenceCase(page, "v4f", "V4_6_pesaje", async (b, userId) => {
+    const row = await b.from("weight_log").select("kg").eq("user_id", userId).eq("log_date", day(14)).single();
+    must(row, "pesaje de B");
+    must(await b.from("weight_log").update({ kg: Number(row.data!.kg) + 0.1 }).eq("user_id", userId).eq("log_date", day(14)), "B edita el pesaje");
+  });
+});
+
 test("V4-4: con evidencia insuficiente explica el motivo y no ofrece aplicar; una cuenta sin habilitar sigue en V3.1", async ({ page }) => {
   const { user, c } = await seed("v4d", { weights: 2, days: 3 });
   try {
