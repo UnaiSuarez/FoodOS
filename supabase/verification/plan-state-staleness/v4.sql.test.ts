@@ -27,10 +27,28 @@ async function newUser(email = `${randomUUID()}@example.invalid`) {
 }
 const enable = (u: string, on = true) => admin(`select public.fn_nutrition_v4_set_enabled($1,$2)`, [u, on]);
 const state = (u: string) => rpc(u, `public.fn_nutrition_v4_state()`);
-const propose = async (u: string, delta = 100, s?: { basisToken: string; revision: number }) => {
+/** Lo que enviaría el cliente: las filas del diario y de los pesajes de la ventana, tal como están guardadas. */
+const clientRows = async (u: string) => ({
+  food: (await admin(
+    `select coalesce(jsonb_agg(jsonb_build_object('id', id, 'd', log_date, 'kcal', kcal, 'protein', protein_g, 'carbs', carbs_g, 'fat', fat_g, 'source', source, 'prov', client_meta)), '[]') as r
+     from public.food_log where user_id=$1 and log_date between $2::date - 28 and $2::date`, [u, today]))[0].r,
+  weights: (await admin(
+    `select coalesce(jsonb_agg(jsonb_build_object('d', log_date, 'kg', kg)), '[]') as r
+     from public.weight_log where user_id=$1 and log_date between $2::date - 28 and $2::date`, [u, today]))[0].r,
+});
+const propose = async (u: string, delta = 100, s?: { basisToken: string; revision: number }, rows?: { food: unknown; weights: unknown }) => {
   const st = s ?? (await state(u));
-  return rpc(u, `public.fn_nutrition_v4_propose($1,$2,$3,$4,$5,$6::jsonb,'{}')`, [st.basisToken, st.revision, delta, 14000, 14000 + 7 * delta, JSON.stringify(days(2000 + delta))]);
+  const ev = rows ?? (await clientRows(u));
+  return rpc(u, `public.fn_nutrition_v4_propose($1,$2,$3,$4,$5,$6::jsonb,'{}',$7::date,$8::jsonb,$9::jsonb)`,
+    [st.basisToken, st.revision, delta, 14000, 14000 + 7 * delta, JSON.stringify(days(2000 + delta)), today, JSON.stringify(ev.food), JSON.stringify(ev.weights)]);
 };
+const meal = (u: string, kcal = 600, back = 1, meta: Record<string, unknown> = {}) => admin(
+  `insert into public.food_log (id, user_id, log_date, item_name, kcal, protein_g, carbs_g, fat_g, source, client_meta)
+   values ($1,$2,$3::date - $4::int,'comida sintética',$5,40,60,20,'inventory',$6::jsonb) returning id`,
+  [randomUUID(), u, today, back, kcal, JSON.stringify({ quantityConfidence: { level: "high", declaredGrams: 300 }, ...meta })]);
+const weigh = (u: string, kg: number, back = 1) => admin(
+  `insert into public.weight_log (user_id, log_date, kg) values ($1, $2::date - $3::int, $4)
+   on conflict (user_id, log_date) do update set kg = excluded.kg`, [u, today, back, kg]);
 const resolve = (u: string, id: string, accept: boolean) => rpc(u, `public.fn_nutrition_v4_resolve($1,$2,$3::date)`, [id, accept, today]);
 const goal = async (u: string) => (await admin(`select kcal_target::float as kcal, calculation_version as ver, v4_revision as rev, basis_offset_kcal as basis from public.nutrition_goals where user_id=$1 and goal_date=$2::date`, [u, today]))[0] ?? null;
 const write = (u: string, kcal: number, version: string, rev: number | null, clientInfo: string | null) =>
@@ -66,7 +84,7 @@ describe("propuestas y aceptación", () => {
     const first = await propose(u);
     const second = await propose(u);
     expect([first.created, second.created, second.proposal.id === first.proposal.id]).toEqual([true, false, true]);
-    await expect(admin(`insert into public.nutrition_v4_proposals (user_id, base_revision, basis_token, delta_kcal, current_weekly_kcal, proposed_weekly_kcal, days) values ($1,1,'x',100,1,1,'{}')`, [u])).rejects.toThrow(/one_pending/);
+    await expect(admin(`insert into public.nutrition_v4_proposals (user_id, base_revision, basis_token, delta_kcal, current_weekly_kcal, proposed_weekly_kcal, days, evidence_reference, evidence_digest) values ($1,1,'x',100,1,1,'{}',current_date,'x')`, [u])).rejects.toThrow(/one_pending/);
 
     const a = await resolve(u, first.proposal.id, true);
     const b = await resolve(u, first.proposal.id, true);
@@ -104,10 +122,81 @@ describe("propuestas y aceptación", () => {
     const u = await newUser();
     await enable(u);
     const st = await state(u);
-    const call = (d: unknown, weekly: number) => rpc(u, `public.fn_nutrition_v4_propose($1,$2,100,14000,$3,$4::jsonb,'{}')`, [st.basisToken, st.revision, weekly, JSON.stringify(d)]);
+    const call = (d: unknown, weekly: number) => rpc(u, `public.fn_nutrition_v4_propose($1,$2,100,14000,$3,$4::jsonb,'{}',$5::date,'[]','[]')`, [st.basisToken, st.revision, weekly, JSON.stringify(d), today]);
     await expect(call(days(2100), 99999)).rejects.toThrow(/INVALID_PROPOSAL/);
     await expect(call(days(700), 14700)).rejects.toThrow(/INVALID_PROPOSAL/);
     await expect(call({}, 14700)).rejects.toThrow(/INVALID_PROPOSAL/);
+  });
+});
+
+describe("evidencia: diario y pesajes", () => {
+  it("una comida o un pesaje que cambian tras generar la propuesta la caducan y no tocan los objetivos", async () => {
+    for (const change of ["comida editada", "comida borrada", "comida nueva", "pesaje editado", "pesaje nuevo", "procedencia cambiada"]) {
+      const u = await newUser();
+      await enable(u);
+      const [m] = await meal(u, 600, 1);
+      await meal(u, 700, 2);
+      await weigh(u, 80.0, 3);
+      const p = await propose(u);
+      expect(p, change).toMatchObject({ ok: true, created: true });
+      if (change === "comida editada") await admin(`update public.food_log set kcal = 650 where id=$1`, [m.id]);
+      if (change === "comida borrada") await admin(`delete from public.food_log where id=$1`, [m.id]);
+      if (change === "comida nueva") await meal(u, 300, 4);
+      if (change === "pesaje editado") await weigh(u, 80.4, 3);
+      if (change === "pesaje nuevo") await weigh(u, 79.8, 5);
+      if (change === "procedencia cambiada") await admin(`update public.food_log set client_meta = '{"quantityConfidence":{"level":"low"}}' where id=$1`, [m.id]);
+
+      const before = await state(u);
+      expect(await resolve(u, p.proposal.id, true), change).toMatchObject({ ok: false, status: "expired", reason: "stale_evidence" });
+      expect(await state(u), change).toMatchObject({ adjustmentKcal: before.adjustmentKcal, revision: before.revision, pending: null });
+      expect(await goal(u), change).toBeNull();
+      expect((await admin(`select count(*)::int as n from public.nutrition_calculation_snapshots where user_id=$1`, [u]))[0].n, change).toBe(0);
+    }
+  });
+
+  it("lo que cambia fuera de la ventana, o en otra cuenta, no invalida; la propuesta recalculada se aplica una sola vez", async () => {
+    const u = await newUser();
+    const other = await newUser();
+    await enable(u);
+    await meal(u, 600, 1);
+    await weigh(u, 80.0, 2);
+    const p = await propose(u);
+    await meal(u, 900, 60); // fuera de la ventana de 29 días
+    await weigh(u, 75, 90);
+    await meal(other, 900, 1); // otra cuenta
+    expect((await state(u)).pending?.id).toBe(p.proposal.id);
+
+    // Cambia el diario: caduca. La recalculada parte de lo nuevo y se aplica una vez.
+    await meal(u, 450, 3);
+    expect(await resolve(u, p.proposal.id, true)).toMatchObject({ ok: false, reason: "stale_evidence" });
+    const again = await propose(u, -100);
+    expect(again).toMatchObject({ ok: true, created: true });
+    expect(again.proposal.id).not.toBe(p.proposal.id);
+    const a = await resolve(u, again.proposal.id, true);
+    const b = await resolve(u, again.proposal.id, true);
+    expect([a.status, a.replayed, b.replayed]).toEqual(["accepted", false, true]);
+    expect(await state(u)).toMatchObject({ adjustmentKcal: -100 });
+    expect((await admin(`select count(*)::int as n from public.nutrition_calculation_snapshots where user_id=$1`, [u]))[0].n).toBe(1);
+    expect((await admin(`select status, status_reason from public.nutrition_v4_proposals where user_id=$1`, [u])).map((r) => `${r.status}:${r.status_reason ?? ""}`).sort())
+      .toEqual(["accepted:", "expired:stale_evidence"]);
+  });
+
+  it("no se propone con una evidencia que no es la guardada (datos sin sincronizar o de otra sesión)", async () => {
+    const u = await newUser();
+    await enable(u);
+    await meal(u, 600, 1);
+    await weigh(u, 80.0, 2);
+    const rows = await clientRows(u);
+    await meal(u, 500, 2); // otra sesión añade una comida que este cliente no ha leído
+    expect(await propose(u, 100, undefined, rows)).toMatchObject({ ok: false, status: "evidence_mismatch" });
+    // Cifras locales distintas de las guardadas.
+    const edited = { ...rows, food: (rows.food as Array<Record<string, unknown>>).map((f) => ({ ...f, kcal: 999 })) };
+    expect(await propose(u, 100, undefined, edited)).toMatchObject({ ok: false, status: "evidence_mismatch" });
+    expect((await admin(`select count(*)::int as n from public.nutrition_v4_proposals where user_id=$1`, [u]))[0].n).toBe(0);
+    // Con los datos actuales, sí; y el formato numérico del cliente (enteros, sin ceros finales) es equivalente.
+    const fresh = await clientRows(u);
+    const trimmed = { ...fresh, food: (fresh.food as Array<Record<string, number>>).map((f) => ({ ...f, kcal: Number(f.kcal), protein: Number(f.protein) })) };
+    expect(await propose(u, 100, undefined, trimmed)).toMatchObject({ ok: true, created: true });
   });
 });
 

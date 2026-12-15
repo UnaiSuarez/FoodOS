@@ -2,6 +2,7 @@
 // puede ofrecer. PURO: no lee red ni almacenamiento. Las cuentas sin V4 siguen exactamente en V3.1.
 // Ver docs/NUTRITION_V4_QA.md.
 import type { DailyTargets, FoodOSState, MacroPreference, PhysicalProfile, WeeklyStrategyResult } from "@foodos/types";
+import { sanitizeFoodLogProvenance } from "./food-log-provenance";
 import { calcDailyTargets, isGymDay, migrateLegacyTrainingActivity, NUTRITION_ENGINE_VERSION } from "./nutrition";
 import { buildNutritionComparison, type ComparisonSnapshot } from "./nutrition-v4-comparison";
 import { buildWeeklyStrategyInput } from "./nutrition-v4-comparison-inputs";
@@ -86,6 +87,29 @@ export function profileFromBasis(basis: V4ServerBasis, local: PhysicalProfile): 
     goal: basis.goal as PhysicalProfile["goal"],
     gymDays: basis.gymDays ?? [],
     trainingActivity: basis.trainingActivity ? migrateLegacyTrainingActivity(basis.trainingActivity) : undefined,
+  };
+}
+
+export interface V4EvidenceRows {
+  food: Array<{ id: string; d: string; kcal: number; protein: number; carbs: number; fat: number; source: string; prov: unknown }>;
+  weights: Array<{ d: string; kg: number }>;
+}
+
+/**
+ * Diario y pesajes de la ventana [referencia − 28 días, referencia] tal como los tiene este dispositivo. El
+ * servidor calcula la huella de estas filas y la de las suyas (fn_nutrition_v4_evidence_digest): si no coinciden
+ * no hay propuesta, y al aceptar vuelve a comprobarla. Es un superconjunto de lo que usa el cálculo (ventanas de
+ * 28 y 29 días).
+ */
+export function v4EvidenceRows(state: Pick<FoodOSState, "foodLog" | "weightLog">, referenceDateKey: string): V4EvidenceRows {
+  const from = addDaysToDateKey(referenceDateKey, -28);
+  const inWindow = (date: string) => date >= from && date <= referenceDateKey;
+  return {
+    food: state.foodLog.filter((e) => inWindow(e.date)).map((e) => ({
+      id: e.id, d: e.date, kcal: e.kcal, protein: e.protein, carbs: e.carbs, fat: e.fat, source: e.source,
+      prov: sanitizeFoodLogProvenance(e),
+    })),
+    weights: (state.weightLog ?? []).filter((w) => inWindow(w.date)).map((w) => ({ d: w.date, kg: w.kg })),
   };
 }
 

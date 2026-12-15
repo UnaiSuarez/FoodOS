@@ -1,10 +1,11 @@
 // Nutrition V4 (QA): plan diario, borrador de propuesta y vuelta a V3.1. Datos ficticios.
 import { describe, expect, it } from "vitest";
+import type { FoodLogEntry } from "@foodos/types";
 import { calcDailyTargets, isGymDay, NUTRITION_ENGINE_VERSION } from "./nutrition";
 import type { ComparisonSnapshot } from "./nutrition-v4-comparison";
 import { missingEvidenceState, profile, REF, remoteGoals, sufficientState } from "./nutrition-v4-comparison.fixtures";
 import { NUTRITION_V4_VERSION } from "./nutrition-v4-flag";
-import { draftV4Proposal, plannedTargets, v4WeekPlan, type V4ServerBasis } from "./nutrition-v4-plan";
+import { draftV4Proposal, plannedTargets, v4EvidenceRows, v4WeekPlan, type V4ServerBasis } from "./nutrition-v4-plan";
 import { addDaysToDateKey, dateFromKey } from "./utils";
 
 const basis = (p = profile()): V4ServerBasis => ({
@@ -20,6 +21,40 @@ const snapshot = (state = sufficientState()): ComparisonSnapshot => ({
 });
 const server = { adjustmentKcal: 0, lastDecisionOn: null, basis: basis() };
 const weekOf = (date: string) => Array.from({ length: 7 }, (_, i) => addDaysToDateKey(date, i));
+
+describe("v4EvidenceRows", () => {
+  it("envía solo el diario y los pesajes de la ventana, con la procedencia saneada y el origen tal como se guarda", () => {
+    const state = sufficientState();
+    const from = addDaysToDateKey(REF, -28);
+    const rows = v4EvidenceRows(state, REF);
+    expect(rows.food.length).toBeGreaterThan(0);
+    expect(rows.food.every((r) => r.d >= from && r.d <= REF)).toBe(true);
+    expect(rows.weights.every((w) => w.d >= from && w.d <= REF)).toBe(true);
+    expect(rows.food.length).toBe(state.foodLog.filter((e) => e.date >= from && e.date <= REF).length);
+
+    const old = { ...state.foodLog[0], id: "fuera", date: addDaysToDateKey(REF, -29) };
+    const future = { ...state.foodLog[0], id: "futuro", date: addDaysToDateKey(REF, 1) };
+    const withOutside = v4EvidenceRows({ ...state, foodLog: [...state.foodLog, old, future] }, REF);
+    expect(withOutside.food.map((r) => r.id)).not.toContain("fuera");
+    expect(withOutside.food.map((r) => r.id)).not.toContain("futuro");
+    // Una comida editada cambia lo que se envía.
+    const edited = v4EvidenceRows({ ...state, foodLog: state.foodLog.map((e, i) => (i === 0 ? { ...e, kcal: e.kcal + 50 } : e)) }, REF);
+    expect(JSON.stringify(edited)).not.toBe(JSON.stringify(rows));
+  });
+});
+
+describe("v4EvidenceRows: procedencia", () => {
+  it("una procedencia válida se envía idéntica a como está guardada (la huella del servidor la compara tal cual)", () => {
+    const stored = {
+      nutrientStatus: { kcal: "known_nonzero", protein: "known_nonzero", carbs: "known_nonzero", fat: "known_nonzero" },
+      foodStateConfidence: "confirmed",
+      quantityConfidence: { level: "high", declaredGrams: 300 },
+    };
+    const entry = { ...sufficientState().foodLog[0], date: REF, ...stored } as unknown as FoodLogEntry;
+    const [row] = v4EvidenceRows({ foodLog: [entry], weightLog: [] }, REF).food;
+    expect(row.prov).toEqual(stored);
+  });
+});
 
 describe("plannedTargets", () => {
   it("sin V4 devuelve exactamente V3.1", () => {

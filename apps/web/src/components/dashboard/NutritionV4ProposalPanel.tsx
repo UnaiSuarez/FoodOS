@@ -10,7 +10,7 @@ import { remote, type NutritionV4Proposal, type NutritionV4ServerState } from "@
 import { useNutritionGoalsRangeState } from "@/lib/nutrition-history";
 import { useFoodLogWindowRead } from "@/lib/use-nutrition-comparison-reads";
 import { INTAKE_WINDOW_DAYS, WEIGHT_WINDOW_DAYS, windowEndingOn } from "@/lib/nutrition-v4-comparison-inputs";
-import { draftV4Proposal } from "@/lib/nutrition-v4-plan";
+import { draftV4Proposal, v4EvidenceRows } from "@/lib/nutrition-v4-plan";
 
 type EnabledState = Extract<NutritionV4ServerState, { enabled: true }>;
 
@@ -18,6 +18,7 @@ const WEEKDAYS = ["Lun", "Mar", "Mié", "Jue", "Vie", "Sáb", "Dom"];
 const EXPIRED_REASON: Record<string, string> = {
   time: "venció su plazo",
   stale_basis: "tu perfil o tu ajuste cambiaron después de generarla",
+  stale_evidence: "tu diario o tus pesajes cambiaron después de generarla",
   v4_toggled: "V4 se deshabilitó o se volvió a habilitar",
 };
 const signed = (n: number) => (n > 0 ? `+${n}` : String(n));
@@ -87,10 +88,19 @@ export function NutritionV4ProposalPanel() {
       foodLogEvidence: { mode: "account", read: foodLogRead },
     }, fresh);
     if (!draft.offerable) { setRefusal(draft); setReadCount((n) => n + 1); return; }
-    const result = await remote.proposeNutritionV4({ ...draft, basisToken: fresh.basisToken, revision: fresh.revision });
+    const rows = v4EvidenceRows(state, today);
+    const result = await remote.proposeNutritionV4({
+      ...draft, basisToken: fresh.basisToken, revision: fresh.revision,
+      referenceDateKey: today, food: rows.food, weights: rows.weights,
+    });
     if (result.kind === "stale-session") return;
     if (result.kind === "error") showToast(`No se pudo guardar la propuesta: ${result.message}`);
-    else if (!result.data.ok) showToast("Tus datos cambiaron mientras se calculaba. Vuelve a generar la propuesta.");
+    else if (result.data.status === "evidence_mismatch") {
+      setRefusal({
+        headline: "Tu diario o tus pesajes no coinciden con los guardados.",
+        reasons: ["Espera a que termine de guardarse, recarga la página para leer los cambios de otras sesiones y vuelve a proponer."],
+      });
+    } else if (!result.data.ok) showToast("Tus datos cambiaron mientras se calculaba. Vuelve a generar la propuesta.");
     await refresh();
   });
 
@@ -101,7 +111,11 @@ export function NutritionV4ProposalPanel() {
       // La respuesta pudo perderse con el cambio ya guardado: se relee y, si sigue pendiente, repetir es seguro.
       showToast("No se recibió confirmación. Si la propuesta sigue aquí, puedes volver a pulsar: no se aplicará dos veces.");
     } else if (!result.data.ok) {
-      showToast(`La propuesta ya no se puede aplicar: ${EXPIRED_REASON[result.data.reason ?? ""] ?? "se resolvió en otra sesión"}.`);
+      const reason = result.data.reason ?? "";
+      showToast(
+        `La propuesta ya no se puede aplicar: ${EXPIRED_REASON[reason] ?? "se resolvió en otra sesión"}. Tus objetivos no han cambiado.` +
+          (reason === "stale_evidence" || reason === "stale_basis" ? " Vuelve a calcular la propuesta." : ""),
+      );
     } else {
       showToast(result.data.status === "accepted" ? "Ajuste V4 aplicado." : "Propuesta rechazada.");
     }
